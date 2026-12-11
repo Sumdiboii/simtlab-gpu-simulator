@@ -4,6 +4,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <iostream>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -78,12 +79,16 @@ bool floatingInstruction(std::string_view source, Opcode opcode, int operation)
         const float a = std::bit_cast<float>(registers[1]);
         const float b = std::bit_cast<float>(registers[2]);
         const float c = std::bit_cast<float>(registers[3]);
-        const float separateProduct = static_cast<float>(a * b);
+        const volatile float separateProduct = static_cast<float>(a * b);
         const float separateResult = static_cast<float>(separateProduct + c);
         const float result = operation == 0 ? static_cast<float>(a + b)
             : operation == 1 ? static_cast<float>(a * b) : std::fma(a, b, c);
         expected[i] = std::bit_cast<std::uint32_t>(result);
-        if (operation == 2 && i == 0 && result == separateResult) return false;
+        if (operation == 2 && i == 0 && result == separateResult)
+        {
+            std::cerr << "FMA result matched separately rounded multiply/add\n";
+            return false;
+        }
     }
     const auto oldSource1 = state.lanes()[0].general_purpose_registers[1];
     state.step();
