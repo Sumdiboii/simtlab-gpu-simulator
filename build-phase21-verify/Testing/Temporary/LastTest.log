@@ -1,0 +1,199 @@
+Start testing: Nov 29 10:49 IST
+----------------------------------------------------------
+1/13 Testing: simtlab_smoke
+1/13 Test: simtlab_smoke
+Command: "/home/sumedhpimplikar/Desktop/simtlab/build-phase21-verify/simtlab"
+Directory: /home/sumedhpimplikar/Desktop/simtlab/build-phase21-verify/tests
+"simtlab_smoke" start time: Nov 29 10:49 IST
+Output:
+----------------------------------------------------------
+SimtLab - Educational SIMT Simulator
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"simtlab_smoke" end time: Nov 29 10:49 IST
+"simtlab_smoke" time elapsed: 00:00:00
+----------------------------------------------------------
+
+2/13 Testing: simtlab_opcode_test
+2/13 Test: simtlab_opcode_test
+Command: "/home/sumedhpimplikar/Desktop/simtlab/build-phase21-verify/tests/simtlab_opcode_test"
+Directory: /home/sumedhpimplikar/Desktop/simtlab/build-phase21-verify/tests
+"simtlab_opcode_test" start time: Nov 29 10:49 IST
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"simtlab_opcode_test" end time: Nov 29 10:49 IST
+"simtlab_opcode_test" time elapsed: 00:00:00
+----------------------------------------------------------
+
+3/13 Testing: simtlab_register_test
+3/13 Test: simtlab_register_test
+Command: "/home/sumedhpimplikar/Desktop/simtlab/build-phase21-verify/tests/simtlab_register_test"
+Directory: /home/sumedhpimplikar/Desktop/simtlab/build-phase21-verify/tests
+"simtlab_register_test" start time: Nov 29 10:49 IST
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"simtlab_register_test" end time: Nov 29 10:49 IST
+"simtlab_register_test" time elapsed: 00:00:00
+----------------------------------------------------------
+
+4/13 Testing: simtlab_operand_test
+4/13 Test: simtlab_operand_test
+Command: "/home/sumedhpimplikar/Desktop/simtlab/build-phase21-verify/tests/simtlab_operand_test"
+Directory: /home/sumedhpimplikar/Desktop/simtlab/build-phase21-verify/tests
+"simtlab_operand_test" start time: Nov 29 10:49 IST
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"simtlab_operand_test" end time: Nov 29 10:49 IST
+"simtlab_operand_test" time elapsed: 00:00:00
+----------------------------------------------------------
+
+5/13 Testing: simtlab_instruction_model_test
+5/13 Test: simtlab_instruction_model_test
+Command: "/home/sumedhpimplikar/Desktop/simtlab/build-phase21-verify/tests/simtlab_instruction_model_test"
+Directory: /home/sumedhpimplikar/Desktop/simtlab/build-phase21-verify/tests
+"simtlab_instruction_model_test" start time: Nov 29 10:49 IST
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"simtlab_instruction_model_test" end time: Nov 29 10:49 IST
+"simtlab_instruction_model_test" time elapsed: 00:00:00
+----------------------------------------------------------
+
+6/13 Testing: simtlab_token_test
+6/13 Test: simtlab_token_test
+Command: "/home/sumedhpimplikar/Desktop/simtlab/build-phase21-verify/tests/simtlab_token_test"
+Directory: /home/sumedhpimplikar/Desktop/simtlab/build-phase21-verify/tests
+"simtlab_token_test" start time: Nov 29 10:49 IST
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"simtlab_token_test" end time: Nov 29 10:49 IST
+"simtlab_token_test" time elapsed: 00:00:00
+----------------------------------------------------------
+
+7/13 Testing: simtlab_lexer_test
+7/13 Test: simtlab_lexer_test
+Command: "/home/sumedhpimplikar/Desktop/simtlab/build-phase21-verify/tests/simtlab_lexer_test"
+Directory: /home/sumedhpimplikar/Desktop/simtlab/build-phase21-verify/tests
+"simtlab_lexer_test" start time: Nov 29 10:49 IST
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"simtlab_lexer_test" end time: Nov 29 10:49 IST
+"simtlab_lexer_test" time elapsed: 00:00:00
+----------------------------------------------------------
+
+8/13 Testing: simtlab_parser_test
+8/13 Test: simtlab_parser_test
+Command: "/home/sumedhpimplikar/Desktop/simtlab/build-phase21-verify/tests/simtlab_parser_test"
+Directory: /home/sumedhpimplikar/Desktop/simtlab/build-phase21-verify/tests
+"simtlab_parser_test" start time: Nov 29 10:49 IST
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"simtlab_parser_test" end time: Nov 29 10:49 IST
+"simtlab_parser_test" time elapsed: 00:00:00
+----------------------------------------------------------
+
+9/13 Testing: simtlab_execution_state_test
+9/13 Test: simtlab_execution_state_test
+Command: "/home/sumedhpimplikar/Desktop/simtlab/build-phase21-verify/tests/simtlab_execution_state_test"
+Directory: /home/sumedhpimplikar/Desktop/simtlab/build-phase21-verify/tests
+"simtlab_execution_state_test" start time: Nov 29 10:49 IST
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"simtlab_execution_state_test" end time: Nov 29 10:49 IST
+"simtlab_execution_state_test" time elapsed: 00:00:00
+----------------------------------------------------------
+
+10/13 Testing: simtlab_arithmetic_execution_test
+10/13 Test: simtlab_arithmetic_execution_test
+Command: "/home/sumedhpimplikar/Desktop/simtlab/build-phase21-verify/tests/simtlab_arithmetic_execution_test"
+Directory: /home/sumedhpimplikar/Desktop/simtlab/build-phase21-verify/tests
+"simtlab_arithmetic_execution_test" start time: Nov 29 10:49 IST
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"simtlab_arithmetic_execution_test" end time: Nov 29 10:49 IST
+"simtlab_arithmetic_execution_test" time elapsed: 00:00:00
+----------------------------------------------------------
+
+11/13 Testing: simtlab_predicate_execution_test
+11/13 Test: simtlab_predicate_execution_test
+Command: "/home/sumedhpimplikar/Desktop/simtlab/build-phase21-verify/tests/simtlab_predicate_execution_test"
+Directory: /home/sumedhpimplikar/Desktop/simtlab/build-phase21-verify/tests
+"simtlab_predicate_execution_test" start time: Nov 29 10:49 IST
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"simtlab_predicate_execution_test" end time: Nov 29 10:49 IST
+"simtlab_predicate_execution_test" time elapsed: 00:00:00
+----------------------------------------------------------
+
+12/13 Testing: simtlab_end_to_end_test
+12/13 Test: simtlab_end_to_end_test
+Command: "/home/sumedhpimplikar/Desktop/simtlab/build-phase21-verify/tests/simtlab_end_to_end_test"
+Directory: /home/sumedhpimplikar/Desktop/simtlab/build-phase21-verify/tests
+"simtlab_end_to_end_test" start time: Nov 29 10:49 IST
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"simtlab_end_to_end_test" end time: Nov 29 10:49 IST
+"simtlab_end_to_end_test" time elapsed: 00:00:00
+----------------------------------------------------------
+
+13/13 Testing: simtlab_global_memory_test
+13/13 Test: simtlab_global_memory_test
+Command: "/home/sumedhpimplikar/Desktop/simtlab/build-phase21-verify/tests/simtlab_global_memory_test"
+Directory: /home/sumedhpimplikar/Desktop/simtlab/build-phase21-verify/tests
+"simtlab_global_memory_test" start time: Nov 29 10:49 IST
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"simtlab_global_memory_test" end time: Nov 29 10:49 IST
+"simtlab_global_memory_test" time elapsed: 00:00:00
+----------------------------------------------------------
+
+End testing: Nov 29 10:49 IST

@@ -1,0 +1,14 @@
+simtlab_smoke 4 0.000468685
+simtlab_opcode_test 4 0.00035231
+simtlab_register_test 4 0.00025898
+simtlab_operand_test 4 0.000452919
+simtlab_instruction_model_test 4 0.000542078
+simtlab_token_test 4 0.000510104
+simtlab_lexer_test 4 0.000478336
+simtlab_parser_test 4 0.00203933
+simtlab_execution_state_test 4 0.000510215
+simtlab_arithmetic_execution_test 4 0.000548426
+simtlab_predicate_execution_test 4 0.000609501
+simtlab_end_to_end_test 4 0.000445281
+simtlab_global_memory_test 5 0.000418418
+---

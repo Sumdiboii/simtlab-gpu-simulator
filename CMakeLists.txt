@@ -11,6 +11,7 @@ add_executable(simtlab
     src/lexer.cpp
     src/parser.cpp
     src/execution_state.cpp
+    src/global_memory.cpp
 )
 target_include_directories(simtlab PRIVATE ${PROJECT_SOURCE_DIR}/include)
 
