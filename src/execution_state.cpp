@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <string>
 #include <variant>
+#include <vector>
 
 static_assert(sizeof(float) == sizeof(std::uint32_t),
               "SimtLab requires 32-bit float for IEEE-754 binary32 execution");
@@ -121,6 +122,7 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
     bool isFma = false;
     bool isExit = false;
     bool isLdg = false;
+    bool isStg = false;
     switch (opcode)
     {
     case Opcode::ADD:
@@ -151,6 +153,7 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
         isFloatComparison = true;
         break;
     case Opcode::LDG: isLdg = true; break;
+    case Opcode::STG: isStg = true; break;
     case Opcode::EXIT: isExit = true; operandCount = 0; break;
     default: throw std::runtime_error("unsupported instruction in execution state");
     }
@@ -162,6 +165,7 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
     std::size_t source1 = 0;
     std::size_t source2 = 0;
     std::size_t source3 = 0;
+    std::size_t storeSource = 0;
     bool source2IsRegister = true;
     const MemoryOperand* memoryOperand = nullptr;
     std::uint8_t memoryWidth = 0;
@@ -180,6 +184,22 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
         memoryWidth = static_cast<std::uint8_t>(*width);
         if (memoryWidth != 1 && memoryWidth != 2 && memoryWidth != 4)
             throw std::runtime_error("invalid memory width for LDG");
+    }
+    else if (isStg)
+    {
+        memoryOperand = std::get_if<MemoryOperand>(&instruction.operands[0]);
+        storeSource = registerIndex(instruction.operands[1]);
+        const auto* width = std::get_if<MemoryWidth>(&instruction.operands[2]);
+        if (memoryOperand == nullptr || width == nullptr)
+            throw std::runtime_error("invalid operands for STG");
+        if (static_cast<unsigned int>(memoryOperand->base) >= GPR_COUNT)
+            throw std::runtime_error("invalid base GPR index for STG");
+        if (const auto* offset = std::get_if<GprIndex>(&memoryOperand->offset);
+            offset != nullptr && static_cast<unsigned int>(*offset) >= GPR_COUNT)
+            throw std::runtime_error("invalid offset GPR index for STG");
+        memoryWidth = static_cast<std::uint8_t>(*width);
+        if (memoryWidth != 1 && memoryWidth != 2 && memoryWidth != 4)
+            throw std::runtime_error("invalid memory width for STG");
     }
     else if (hasDestinationPredicate)
     {
@@ -261,6 +281,29 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
             if ((participatingMask & (std::uint32_t{1} << laneIndex)) != 0)
                 warp_.lanes[laneIndex].general_purpose_registers[destination] =
                     integerResults[laneIndex];
+        advanceProgramCounterUnchecked();
+        return;
+    }
+
+    if (isStg)
+    {
+        if (participatingMask != 0 && global_memory_ == nullptr)
+            throw std::runtime_error("STG requires a bound global memory instance");
+
+        std::vector<GlobalStore> stores;
+        stores.reserve(WARP_SIZE);
+        for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
+        {
+            const std::uint32_t laneBit = std::uint32_t{1} << laneIndex;
+            if ((participatingMask & laneBit) == 0) continue;
+            const auto& lane = warp_.lanes[laneIndex];
+            stores.push_back({
+                checkedEffectiveAddress(*memoryOperand, lane),
+                lane.general_purpose_registers[storeSource],
+                memoryWidth});
+        }
+
+        if (!stores.empty()) global_memory_->storeBatch(stores);
         advanceProgramCounterUnchecked();
         return;
     }

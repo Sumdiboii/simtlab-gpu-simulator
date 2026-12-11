@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace simtlab
 {
@@ -265,11 +266,92 @@ std::uint32_t GlobalMemory::load(GlobalAddress address, std::uint8_t width) cons
 
 void GlobalMemory::store(GlobalAddress address, std::uint32_t value, std::uint8_t width)
 {
-    validateWidth(width);
-    std::array<std::byte, 4> bytes{};
-    for (std::uint8_t i = 0; i < width; ++i)
-        bytes[i] = static_cast<std::byte>((value >> (8 * i)) & 0xffu);
-    writeBytes(address, std::span<const std::byte>(bytes.data(), width));
+    const GlobalStore request{address, value, width};
+    storeBatch(std::span<const GlobalStore>(&request, 1));
+}
+
+void GlobalMemory::storeBatch(std::span<const GlobalStore> stores)
+{
+    struct PreparedAllocation
+    {
+        Allocation* allocation;
+        std::map<GlobalMemorySize, Page> pages;
+    };
+    struct PendingByte
+    {
+        std::byte* destination;
+        std::byte value;
+    };
+
+    std::vector<LocatedRange> ranges;
+    ranges.reserve(stores.size());
+    for (const auto& store : stores)
+    {
+        validateWidth(store.width);
+        ranges.push_back(locateRange(store.address, store.width));
+    }
+
+    std::vector<PreparedAllocation> preparedAllocations;
+    for (std::size_t i = 0; i < stores.size(); ++i)
+    {
+        const auto& store = stores[i];
+        const auto& range = ranges[i];
+        auto prepared = std::find_if(
+            preparedAllocations.begin(), preparedAllocations.end(),
+            [&range](const PreparedAllocation& candidate) {
+                return candidate.allocation == range.allocation;
+            });
+        if (prepared == preparedAllocations.end())
+        {
+            preparedAllocations.push_back({range.allocation, {}});
+            prepared = std::prev(preparedAllocations.end());
+        }
+
+        const GlobalMemorySize firstPage = range.offset / GLOBAL_MEMORY_PAGE_SIZE;
+        const GlobalMemorySize lastPage =
+            (range.offset + store.width - 1) / GLOBAL_MEMORY_PAGE_SIZE;
+        for (GlobalMemorySize page = firstPage;; ++page)
+        {
+            if (!range.allocation->pages.contains(page) && !prepared->pages.contains(page))
+                prepared->pages.emplace(page, Page{});
+            if (page == lastPage) break;
+        }
+    }
+
+    std::size_t totalBytes = 0;
+    for (const auto& store : stores)
+    {
+        if (store.width > std::numeric_limits<std::size_t>::max() - totalBytes)
+            throw std::length_error("global batch store byte count exceeds size_t capacity");
+        totalBytes += store.width;
+    }
+
+    std::vector<PendingByte> pendingBytes;
+    pendingBytes.reserve(totalBytes);
+
+    for (auto& prepared : preparedAllocations)
+        prepared.allocation->pages.merge(prepared.pages);
+
+    for (std::size_t i = 0; i < stores.size(); ++i)
+    {
+        const auto& store = stores[i];
+        const auto& range = ranges[i];
+        GlobalMemorySize offset = range.offset;
+        for (std::uint8_t byteIndex = 0; byteIndex < store.width; ++byteIndex)
+        {
+            const auto pageIndex = offset / GLOBAL_MEMORY_PAGE_SIZE;
+            const auto pageOffset = static_cast<std::size_t>(offset % GLOBAL_MEMORY_PAGE_SIZE);
+            const auto page = range.allocation->pages.find(pageIndex);
+            if (page == range.allocation->pages.end())
+                throw std::logic_error("global store page preparation failed");
+            pendingBytes.push_back({
+                &page->second[pageOffset],
+                static_cast<std::byte>((store.value >> (8 * byteIndex)) & 0xffu)});
+            ++offset;
+        }
+    }
+
+    for (const auto& byte : pendingBytes) *byte.destination = byte.value;
 }
 
 } // namespace simtlab

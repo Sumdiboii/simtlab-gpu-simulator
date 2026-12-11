@@ -31,6 +31,13 @@ struct GlobalAllocationInfo
     GlobalMemorySize end; // Exclusive; may equal GLOBAL_ADDRESS_SPACE_SIZE.
 };
 
+struct GlobalStore
+{
+    GlobalAddress address;
+    std::uint32_t value;
+    std::uint8_t width;
+};
+
 // Computes base + signedOffset without wrapping in the 32-bit address space.
 GlobalAddress checkedGlobalAddress(GlobalAddress base, std::int64_t signedOffset);
 
@@ -68,6 +75,9 @@ public:
     // use the low requested bytes. All scalar values are little-endian.
     std::uint32_t load(GlobalAddress address, std::uint8_t width) const;
     void store(GlobalAddress address, std::uint32_t value, std::uint8_t width);
+    // Validate all ranges and prepare all backing pages before changing bytes.
+    // Stores are applied in input order.
+    void storeBatch(std::span<const GlobalStore> stores);
 
 private:
     using Page = std::array<std::byte, GLOBAL_MEMORY_PAGE_SIZE>;
