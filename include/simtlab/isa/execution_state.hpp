@@ -1,5 +1,6 @@
 #pragma once
 
+#include <simtlab/memory/global_memory.hpp>
 #include <simtlab/isa/parser.hpp>
 #include <simtlab/isa/warp.hpp>
 
@@ -23,11 +24,19 @@ public:
         if (program_.instructions.empty()) warp_.active_mask_ = 0;
     }
 
+    // The caller-owned memory must outlive this execution state.
+    ExecutionState(Program program, GlobalMemory& globalMemory)
+        : program_(std::move(program)), global_memory_(&globalMemory)
+    {
+        if (program_.instructions.empty()) warp_.active_mask_ = 0;
+    }
+
     ExecutionState(const ExecutionState&) = default;
     ExecutionState& operator=(const ExecutionState&) = delete;
 
     ExecutionState(ExecutionState&& other) noexcept
-        : program_(std::move(other.program_)), pc_(other.pc_), warp_(std::move(other.warp_))
+        : program_(std::move(other.program_)), pc_(other.pc_), warp_(std::move(other.warp_)),
+          global_memory_(other.global_memory_)
     {
         other.resetMovedFrom();
     }
@@ -55,11 +64,13 @@ private:
         pc_ = 0;
         warp_ = Warp{};
         warp_.active_mask_ = 0;
+        global_memory_ = nullptr;
     }
 
     Program program_;
     std::size_t pc_ = 0;
     Warp warp_{};
+    GlobalMemory* global_memory_ = nullptr;
     void executeInstruction(const Instruction& instruction);
     void advanceProgramCounterUnchecked();
 };

@@ -1,4 +1,5 @@
 #include <simtlab/isa/execution_state.hpp>
+#include <simtlab/isa/effective_address.hpp>
 
 #include <array>
 #include <bit>
@@ -119,6 +120,7 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
     bool isFloatComparison = false;
     bool isFma = false;
     bool isExit = false;
+    bool isLdg = false;
     switch (opcode)
     {
     case Opcode::ADD:
@@ -148,6 +150,7 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
         hasDestinationPredicate = true;
         isFloatComparison = true;
         break;
+    case Opcode::LDG: isLdg = true; break;
     case Opcode::EXIT: isExit = true; operandCount = 0; break;
     default: throw std::runtime_error("unsupported instruction in execution state");
     }
@@ -160,7 +163,25 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
     std::size_t source2 = 0;
     std::size_t source3 = 0;
     bool source2IsRegister = true;
-    if (hasDestinationPredicate)
+    const MemoryOperand* memoryOperand = nullptr;
+    std::uint8_t memoryWidth = 0;
+    if (isLdg)
+    {
+        destination = registerIndex(instruction.operands[0]);
+        memoryOperand = std::get_if<MemoryOperand>(&instruction.operands[1]);
+        const auto* width = std::get_if<MemoryWidth>(&instruction.operands[2]);
+        if (memoryOperand == nullptr || width == nullptr)
+            throw std::runtime_error("invalid operands for LDG");
+        if (static_cast<unsigned int>(memoryOperand->base) >= GPR_COUNT)
+            throw std::runtime_error("invalid base GPR index for LDG");
+        if (const auto* offset = std::get_if<GprIndex>(&memoryOperand->offset);
+            offset != nullptr && static_cast<unsigned int>(*offset) >= GPR_COUNT)
+            throw std::runtime_error("invalid offset GPR index for LDG");
+        memoryWidth = static_cast<std::uint8_t>(*width);
+        if (memoryWidth != 1 && memoryWidth != 2 && memoryWidth != 4)
+            throw std::runtime_error("invalid memory width for LDG");
+    }
+    else if (hasDestinationPredicate)
     {
         predicateDestination = predicateIndex(instruction.operands[0]);
         source1 = registerIndex(instruction.operands[1]);
@@ -219,6 +240,27 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
     if (isExit)
     {
         warp_.active_mask_ &= ~participatingMask;
+        advanceProgramCounterUnchecked();
+        return;
+    }
+
+    if (isLdg)
+    {
+        if (participatingMask != 0 && global_memory_ == nullptr)
+            throw std::runtime_error("LDG requires a bound global memory instance");
+
+        for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
+        {
+            const std::uint32_t laneBit = std::uint32_t{1} << laneIndex;
+            if ((participatingMask & laneBit) == 0) continue;
+            const auto address = checkedEffectiveAddress(*memoryOperand, warp_.lanes[laneIndex]);
+            integerResults[laneIndex] = global_memory_->load(address, memoryWidth);
+        }
+
+        for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
+            if ((participatingMask & (std::uint32_t{1} << laneIndex)) != 0)
+                warp_.lanes[laneIndex].general_purpose_registers[destination] =
+                    integerResults[laneIndex];
         advanceProgramCounterUnchecked();
         return;
     }

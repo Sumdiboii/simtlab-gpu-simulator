@@ -170,13 +170,6 @@ int main()
         if (aliasSource2.lanes()[i].general_purpose_registers[2]
             != (3u + static_cast<std::uint32_t>(i)) * (5u + static_cast<std::uint32_t>(i))) return 1;
 
-    ExecutionState unsupported(parse("LDG r0, [r1], 4"));
-    unsupported.lanes()[0].general_purpose_registers[0] = 9;
-    try { unsupported.step(); return 1; }
-    catch (const std::runtime_error&) {}
-    if (unsupported.pc() != 0 || unsupported.terminated()
-        || unsupported.lanes()[0].general_purpose_registers[0] != 9) return 1;
-
     Program invalidRegisterProgram;
     invalidRegisterProgram.instructions.push_back(
         {Opcode::ADD, {static_cast<GprIndex>(255), GprIndex::R1, GprIndex::R2}, {}});
