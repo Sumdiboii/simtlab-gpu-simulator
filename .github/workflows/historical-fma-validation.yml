@@ -1,0 +1,57 @@
+name: Historical FMA validation
+
+on:
+  push:
+    branches:
+      - feat/memory-control-flow
+    paths:
+      - .github/workflows/historical-fma-validation.yml
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    name: ${{ matrix.commit.label }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        commit:
+          - label: "Nov 28 arithmetic (ca41aad)"
+            sha: ca41aad3c98fa4e6d160fbbbbc3dba2dabeca6db
+          - label: "Nov 28 predicate (53414de)"
+            sha: 53414decd0fb6d74065f7525e4d2109784ec00d3
+          - label: "Nov 28 end-to-end (0c09dab)"
+            sha: 0c09dab33e04e0cfbe61203022092efd37f94cf2
+          - label: "Nov 29 spec (5fe86fb)"
+            sha: 5fe86fb979e366dadf91b69440599aa1807ac388
+
+    steps:
+      - name: Check out historical commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.commit.sha }}
+
+      - name: Correct FMA test reference in runner workspace
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("tests/arithmetic_execution_test.cpp")
+          source = path.read_text()
+          original = "        const float separateProduct = static_cast<float>(a * b);"
+          corrected = "        const volatile float separateProduct = static_cast<float>(a * b);"
+
+          if source.count(original) != 1:
+              raise SystemExit(f"Expected exactly one FMA reference in {path}")
+
+          path.write_text(source.replace(original, corrected, 1))
+          PY
+
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
