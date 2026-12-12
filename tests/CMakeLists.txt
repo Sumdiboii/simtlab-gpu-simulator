@@ -57,6 +57,7 @@ add_test(NAME simtlab_parser_test COMMAND simtlab_parser_test)
 
 add_executable(simtlab_execution_state_test execution_state_test.cpp ${PROJECT_SOURCE_DIR}/src/execution_state.cpp
     ${PROJECT_SOURCE_DIR}/src/global_memory.cpp
+    ${PROJECT_SOURCE_DIR}/src/shared_memory.cpp
     ${PROJECT_SOURCE_DIR}/src/parser.cpp
     ${PROJECT_SOURCE_DIR}/src/lexer.cpp)
 target_compile_features(simtlab_execution_state_test PRIVATE cxx_std_20)
@@ -66,6 +67,7 @@ add_test(NAME simtlab_execution_state_test COMMAND simtlab_execution_state_test)
 
 add_executable(simtlab_arithmetic_execution_test arithmetic_execution_test.cpp
     ${PROJECT_SOURCE_DIR}/src/execution_state.cpp ${PROJECT_SOURCE_DIR}/src/global_memory.cpp
+    ${PROJECT_SOURCE_DIR}/src/shared_memory.cpp
     ${PROJECT_SOURCE_DIR}/src/parser.cpp
     ${PROJECT_SOURCE_DIR}/src/lexer.cpp)
 target_compile_features(simtlab_arithmetic_execution_test PRIVATE cxx_std_20)
@@ -75,6 +77,7 @@ add_test(NAME simtlab_arithmetic_execution_test COMMAND simtlab_arithmetic_execu
 
 add_executable(simtlab_predicate_execution_test predicate_execution_test.cpp
     ${PROJECT_SOURCE_DIR}/src/execution_state.cpp ${PROJECT_SOURCE_DIR}/src/global_memory.cpp
+    ${PROJECT_SOURCE_DIR}/src/shared_memory.cpp
     ${PROJECT_SOURCE_DIR}/src/parser.cpp
     ${PROJECT_SOURCE_DIR}/src/lexer.cpp)
 target_compile_features(simtlab_predicate_execution_test PRIVATE cxx_std_20)
@@ -84,6 +87,7 @@ add_test(NAME simtlab_predicate_execution_test COMMAND simtlab_predicate_executi
 
 add_executable(simtlab_end_to_end_test end_to_end_test.cpp
     ${PROJECT_SOURCE_DIR}/src/execution_state.cpp ${PROJECT_SOURCE_DIR}/src/global_memory.cpp
+    ${PROJECT_SOURCE_DIR}/src/shared_memory.cpp
     ${PROJECT_SOURCE_DIR}/src/parser.cpp
     ${PROJECT_SOURCE_DIR}/src/lexer.cpp)
 target_compile_features(simtlab_end_to_end_test PRIVATE cxx_std_20)
@@ -117,6 +121,7 @@ add_test(NAME simtlab_effective_address_test COMMAND simtlab_effective_address_t
 
 add_executable(simtlab_memory_execution_test memory_execution_test.cpp
     ${PROJECT_SOURCE_DIR}/src/execution_state.cpp ${PROJECT_SOURCE_DIR}/src/global_memory.cpp
+    ${PROJECT_SOURCE_DIR}/src/shared_memory.cpp
     ${PROJECT_SOURCE_DIR}/src/parser.cpp ${PROJECT_SOURCE_DIR}/src/lexer.cpp)
 target_compile_features(simtlab_memory_execution_test PRIVATE cxx_std_20)
 target_include_directories(simtlab_memory_execution_test PRIVATE ${PROJECT_SOURCE_DIR}/include)
@@ -127,3 +132,29 @@ else()
     target_compile_options(simtlab_memory_execution_test PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 add_test(NAME simtlab_memory_execution_test COMMAND simtlab_memory_execution_test)
+
+add_executable(simtlab_shared_memory_test shared_memory_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/shared_memory.cpp)
+target_compile_features(simtlab_shared_memory_test PRIVATE cxx_std_20)
+target_include_directories(simtlab_shared_memory_test PRIVATE ${PROJECT_SOURCE_DIR}/include)
+set_target_properties(simtlab_shared_memory_test PROPERTIES CXX_EXTENSIONS OFF)
+if(MSVC)
+    target_compile_options(simtlab_shared_memory_test PRIVATE /W4)
+else()
+    target_compile_options(simtlab_shared_memory_test PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+add_test(NAME simtlab_shared_memory_test COMMAND simtlab_shared_memory_test)
+
+add_executable(simtlab_shared_memory_execution_test shared_memory_execution_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/execution_state.cpp ${PROJECT_SOURCE_DIR}/src/global_memory.cpp
+    ${PROJECT_SOURCE_DIR}/src/shared_memory.cpp ${PROJECT_SOURCE_DIR}/src/parser.cpp
+    ${PROJECT_SOURCE_DIR}/src/lexer.cpp)
+target_compile_features(simtlab_shared_memory_execution_test PRIVATE cxx_std_20)
+target_include_directories(simtlab_shared_memory_execution_test PRIVATE ${PROJECT_SOURCE_DIR}/include)
+set_target_properties(simtlab_shared_memory_execution_test PROPERTIES CXX_EXTENSIONS OFF)
+if(MSVC)
+    target_compile_options(simtlab_shared_memory_execution_test PRIVATE /W4)
+else()
+    target_compile_options(simtlab_shared_memory_execution_test PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+add_test(NAME simtlab_shared_memory_execution_test COMMAND simtlab_shared_memory_execution_test)

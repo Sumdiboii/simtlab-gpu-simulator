@@ -123,6 +123,8 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
     bool isExit = false;
     bool isLdg = false;
     bool isStg = false;
+    bool isLds = false;
+    bool isSts = false;
     switch (opcode)
     {
     case Opcode::ADD:
@@ -154,6 +156,8 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
         break;
     case Opcode::LDG: isLdg = true; break;
     case Opcode::STG: isStg = true; break;
+    case Opcode::LDS: isLds = true; break;
+    case Opcode::STS: isSts = true; break;
     case Opcode::EXIT: isExit = true; operandCount = 0; break;
     default: throw std::runtime_error("unsupported instruction in execution state");
     }
@@ -200,6 +204,38 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
         memoryWidth = static_cast<std::uint8_t>(*width);
         if (memoryWidth != 1 && memoryWidth != 2 && memoryWidth != 4)
             throw std::runtime_error("invalid memory width for STG");
+    }
+    else if (isLds)
+    {
+        destination = registerIndex(instruction.operands[0]);
+        memoryOperand = std::get_if<MemoryOperand>(&instruction.operands[1]);
+        const auto* width = std::get_if<MemoryWidth>(&instruction.operands[2]);
+        if (memoryOperand == nullptr || width == nullptr)
+            throw std::runtime_error("invalid operands for LDS");
+        if (static_cast<unsigned int>(memoryOperand->base) >= GPR_COUNT)
+            throw std::runtime_error("invalid base GPR index for LDS");
+        if (const auto* offset = std::get_if<GprIndex>(&memoryOperand->offset);
+            offset != nullptr && static_cast<unsigned int>(*offset) >= GPR_COUNT)
+            throw std::runtime_error("invalid offset GPR index for LDS");
+        memoryWidth = static_cast<std::uint8_t>(*width);
+        if (memoryWidth != 1 && memoryWidth != 2 && memoryWidth != 4)
+            throw std::runtime_error("invalid memory width for LDS");
+    }
+    else if (isSts)
+    {
+        memoryOperand = std::get_if<MemoryOperand>(&instruction.operands[0]);
+        storeSource = registerIndex(instruction.operands[1]);
+        const auto* width = std::get_if<MemoryWidth>(&instruction.operands[2]);
+        if (memoryOperand == nullptr || width == nullptr)
+            throw std::runtime_error("invalid operands for STS");
+        if (static_cast<unsigned int>(memoryOperand->base) >= GPR_COUNT)
+            throw std::runtime_error("invalid base GPR index for STS");
+        if (const auto* offset = std::get_if<GprIndex>(&memoryOperand->offset);
+            offset != nullptr && static_cast<unsigned int>(*offset) >= GPR_COUNT)
+            throw std::runtime_error("invalid offset GPR index for STS");
+        memoryWidth = static_cast<std::uint8_t>(*width);
+        if (memoryWidth != 1 && memoryWidth != 2 && memoryWidth != 4)
+            throw std::runtime_error("invalid memory width for STS");
     }
     else if (hasDestinationPredicate)
     {
@@ -304,6 +340,64 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
         }
 
         if (!stores.empty()) global_memory_->storeBatch(stores);
+        advanceProgramCounterUnchecked();
+        return;
+    }
+
+    if (isLds)
+    {
+        if (participatingMask != 0 && shared_memory_ == nullptr)
+            throw std::runtime_error("LDS requires a bound shared memory instance");
+
+        std::array<SharedAddress, WARP_SIZE> addresses{};
+        for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
+        {
+            const std::uint32_t laneBit = std::uint32_t{1} << laneIndex;
+            if ((participatingMask & laneBit) == 0) continue;
+            addresses[laneIndex] =
+                checkedEffectiveAddress(*memoryOperand, warp_.lanes[laneIndex]);
+            shared_memory_->validateRange(addresses[laneIndex], memoryWidth);
+        }
+
+        for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
+        {
+            const std::uint32_t laneBit = std::uint32_t{1} << laneIndex;
+            if ((participatingMask & laneBit) == 0) continue;
+            integerResults[laneIndex] = shared_memory_->load(addresses[laneIndex], memoryWidth);
+        }
+
+        for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
+            if ((participatingMask & (std::uint32_t{1} << laneIndex)) != 0)
+                warp_.lanes[laneIndex].general_purpose_registers[destination] =
+                    integerResults[laneIndex];
+        advanceProgramCounterUnchecked();
+        return;
+    }
+
+    if (isSts)
+    {
+        if (participatingMask != 0 && shared_memory_ == nullptr)
+            throw std::runtime_error("STS requires a bound shared memory instance");
+        if (participatingMask == 0)
+        {
+            advanceProgramCounterUnchecked();
+            return;
+        }
+
+        std::vector<SharedStore> stores;
+        stores.reserve(WARP_SIZE);
+        for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
+        {
+            const std::uint32_t laneBit = std::uint32_t{1} << laneIndex;
+            if ((participatingMask & laneBit) == 0) continue;
+            const auto& lane = warp_.lanes[laneIndex];
+            stores.push_back({
+                checkedEffectiveAddress(*memoryOperand, lane),
+                lane.general_purpose_registers[storeSource],
+                memoryWidth});
+        }
+
+        if (!stores.empty()) shared_memory_->storeBatch(stores);
         advanceProgramCounterUnchecked();
         return;
     }

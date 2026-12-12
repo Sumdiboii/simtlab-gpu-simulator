@@ -12,6 +12,7 @@ add_executable(simtlab
     src/parser.cpp
     src/execution_state.cpp
     src/global_memory.cpp
+    src/shared_memory.cpp
 )
 target_include_directories(simtlab PRIVATE ${PROJECT_SOURCE_DIR}/include)
 
