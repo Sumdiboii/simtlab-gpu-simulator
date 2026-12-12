@@ -444,10 +444,9 @@ int main()
     try { rejected.step(); return 1; } catch (const std::runtime_error&) {}
     if (rejected.pc() != 0) return 1;
 
-    const std::array<Instruction, 5> unsupportedInstructions = {{
+    const std::array<Instruction, 4> unsupportedInstructions = {{
         {Opcode::BRA, {LabelOperand{"target"}, LabelOperand{"reconv"}}, {}},
         {Opcode::JMP, {LabelOperand{"target"}}, {}},
-        {Opcode::BAR_SYNC, {std::uint32_t{0}}, {}},
         {Opcode::SREG, {GprIndex::R0, SpecialRegister::LANEID}, {}},
         {Opcode::MMA_M16N16K16, {GprIndex::R0, GprIndex::R8, GprIndex::R16}, {}}
     }};

@@ -2,6 +2,7 @@
 
 #include <simtlab/memory/global_memory.hpp>
 #include <simtlab/memory/shared_memory.hpp>
+#include <simtlab/isa/block_synchronization.hpp>
 #include <simtlab/isa/parser.hpp>
 #include <simtlab/isa/warp.hpp>
 
@@ -17,8 +18,8 @@ namespace simtlab
 class ExecutionState
 {
 public:
-    // Copy construction snapshots state; move construction transfers it and empties the source.
-    // Assignment is disabled so an existing execution cannot replace its retired-lane history.
+    // Copies snapshot execution state but do not duplicate block synchronization membership.
+    // Move construction transfers state and empties the source; assignment is disabled.
     explicit ExecutionState(Program program)
         : program_(std::move(program))
     {
@@ -46,12 +47,55 @@ public:
         if (program_.instructions.empty()) warp_.active_mask_ = 0;
     }
 
-    ExecutionState(const ExecutionState&) = default;
+    ExecutionState(Program program, BlockSynchronization& blockSynchronization,
+                   std::size_t warpId)
+        : program_(std::move(program)), block_synchronization_(&blockSynchronization),
+          block_warp_id_(warpId)
+    {
+        block_synchronization_->registerWarp(block_warp_id_, program_.instructions.empty());
+        if (program_.instructions.empty()) warp_.active_mask_ = 0;
+    }
+
+    ExecutionState(Program program, GlobalMemory& globalMemory,
+                   BlockSynchronization& blockSynchronization, std::size_t warpId)
+        : program_(std::move(program)), global_memory_(&globalMemory),
+          block_synchronization_(&blockSynchronization), block_warp_id_(warpId)
+    {
+        block_synchronization_->registerWarp(block_warp_id_, program_.instructions.empty());
+        if (program_.instructions.empty()) warp_.active_mask_ = 0;
+    }
+
+    ExecutionState(Program program, SharedMemory& sharedMemory,
+                   BlockSynchronization& blockSynchronization, std::size_t warpId)
+        : program_(std::move(program)), shared_memory_(&sharedMemory),
+          block_synchronization_(&blockSynchronization), block_warp_id_(warpId)
+    {
+        block_synchronization_->registerWarp(block_warp_id_, program_.instructions.empty());
+        if (program_.instructions.empty()) warp_.active_mask_ = 0;
+    }
+
+    ExecutionState(Program program, GlobalMemory& globalMemory, SharedMemory& sharedMemory,
+                   BlockSynchronization& blockSynchronization, std::size_t warpId)
+        : program_(std::move(program)), global_memory_(&globalMemory),
+          shared_memory_(&sharedMemory), block_synchronization_(&blockSynchronization),
+          block_warp_id_(warpId)
+    {
+        block_synchronization_->registerWarp(block_warp_id_, program_.instructions.empty());
+        if (program_.instructions.empty()) warp_.active_mask_ = 0;
+    }
+
+    ExecutionState(const ExecutionState& other)
+        : program_(other.program_), pc_(other.pc()), warp_(other.warp_),
+          global_memory_(other.global_memory_), shared_memory_(other.shared_memory_)
+    {
+    }
     ExecutionState& operator=(const ExecutionState&) = delete;
 
     ExecutionState(ExecutionState&& other) noexcept
         : program_(std::move(other.program_)), pc_(other.pc_), warp_(std::move(other.warp_)),
-          global_memory_(other.global_memory_), shared_memory_(other.shared_memory_)
+          global_memory_(other.global_memory_), shared_memory_(other.shared_memory_),
+          block_synchronization_(other.block_synchronization_),
+          block_warp_id_(other.block_warp_id_)
     {
         other.resetMovedFrom();
     }
@@ -59,11 +103,20 @@ public:
     ExecutionState& operator=(ExecutionState&&) = delete;
 
     const Program& program() const noexcept { return program_; }
-    std::size_t pc() const noexcept { return pc_; }
+    std::size_t pc() const noexcept
+    {
+        return pc_ + (block_synchronization_ != nullptr
+                      && block_synchronization_->releasePending(block_warp_id_) ? 1 : 0);
+    }
     std::array<LaneState, WARP_SIZE>& lanes() noexcept { return warp_.lanes; }
     const std::array<LaneState, WARP_SIZE>& lanes() const noexcept { return warp_.lanes; }
     std::uint32_t activeMask() const noexcept { return warp_.active_mask_; }
     bool terminated() const noexcept { return warp_.active_mask_ == 0; }
+    bool barrierBlocked() const noexcept
+    {
+        return block_synchronization_ != nullptr
+            && block_synchronization_->isWaiting(block_warp_id_);
+    }
 
     const Instruction& currentInstruction() const;
 
@@ -81,6 +134,8 @@ private:
         warp_.active_mask_ = 0;
         global_memory_ = nullptr;
         shared_memory_ = nullptr;
+        block_synchronization_ = nullptr;
+        block_warp_id_ = 0;
     }
 
     Program program_;
@@ -88,6 +143,8 @@ private:
     Warp warp_{};
     GlobalMemory* global_memory_ = nullptr;
     SharedMemory* shared_memory_ = nullptr;
+    BlockSynchronization* block_synchronization_ = nullptr;
+    std::size_t block_warp_id_ = 0;
     void executeInstruction(const Instruction& instruction);
     void advanceProgramCounterUnchecked();
 };

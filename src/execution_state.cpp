@@ -56,8 +56,9 @@ std::size_t predicateIndex(const Operand& operand)
 
 const Instruction& ExecutionState::currentInstruction() const
 {
-    const Instruction* current = pc_ < program_.instructions.size()
-        ? &program_.instructions[pc_] : nullptr;
+    const auto currentPc = pc();
+    const Instruction* current = currentPc < program_.instructions.size()
+        ? &program_.instructions[currentPc] : nullptr;
     if (terminated())
         throw std::out_of_range(executionDiagnostic(current, "program counter is past the end of the program"));
     if (current == nullptr)
@@ -76,11 +77,20 @@ void ExecutionState::advanceProgramCounterUnchecked()
 
 void ExecutionState::advanceProgramCounter()
 {
-    const Instruction* current = pc_ < program_.instructions.size()
-        ? &program_.instructions[pc_] : nullptr;
+    const auto currentPc = pc();
+    const Instruction* current = currentPc < program_.instructions.size()
+        ? &program_.instructions[currentPc] : nullptr;
     try
     {
         if (terminated()) throw std::out_of_range("cannot advance a terminated execution state");
+        if (current != nullptr && current->opcode == Opcode::BAR_SYNC)
+            throw std::runtime_error("cannot advance past BAR.SYNC without executing it");
+        if (block_synchronization_ != nullptr
+            && block_synchronization_->consumeRelease(block_warp_id_))
+        {
+            ++pc_;
+            return;
+        }
         advanceProgramCounterUnchecked();
     }
     catch (const std::out_of_range& error)
@@ -98,7 +108,9 @@ void ExecutionState::step()
     const Instruction* instruction = nullptr;
     try
     {
-        if (pc_ < program_.instructions.size()) instruction = &program_.instructions[pc_];
+        if (block_synchronization_ != nullptr
+            && block_synchronization_->consumeRelease(block_warp_id_))
+            ++pc_;
         instruction = &currentInstruction();
         executeInstruction(*instruction);
     }
@@ -123,8 +135,10 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
     bool isExit = false;
     bool isLdg = false;
     bool isStg = false;
+    bool isBarrier = false;
     bool isLds = false;
     bool isSts = false;
+    std::uint32_t barrierId = 0;
     switch (opcode)
     {
     case Opcode::ADD:
@@ -156,6 +170,7 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
         break;
     case Opcode::LDG: isLdg = true; break;
     case Opcode::STG: isStg = true; break;
+    case Opcode::BAR_SYNC: isBarrier = true; operandCount = 1; break;
     case Opcode::LDS: isLds = true; break;
     case Opcode::STS: isSts = true; break;
     case Opcode::EXIT: isExit = true; operandCount = 0; break;
@@ -163,6 +178,14 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
     }
     if (instruction.operands.size() != operandCount)
         throw std::runtime_error("invalid operand count for instruction");
+
+    if (isBarrier)
+    {
+        const auto* id = std::get_if<std::uint32_t>(&instruction.operands[0]);
+        if (id == nullptr || *id > 15)
+            throw std::runtime_error("invalid barrier ID; expected 0 through 15");
+        barrierId = *id;
+    }
 
     std::size_t predicateDestination = 0;
     std::size_t destination = 0;
@@ -243,7 +266,7 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
         source1 = registerIndex(instruction.operands[1]);
         source2 = registerIndex(instruction.operands[2]);
     }
-    else if (!isExit)
+    else if (!isExit && !isBarrier)
     {
         destination = registerIndex(instruction.operands[0]);
         source1 = registerIndex(instruction.operands[1]);
@@ -295,8 +318,28 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
 
     if (isExit)
     {
-        warp_.active_mask_ &= ~participatingMask;
+        const std::uint32_t remainingMask = warp_.active_mask_ & ~participatingMask;
+        if (remainingMask == 0 && block_synchronization_ != nullptr)
+            block_synchronization_->retire(block_warp_id_);
+        warp_.active_mask_ = remainingMask;
         advanceProgramCounterUnchecked();
+        return;
+    }
+
+    if (isBarrier)
+    {
+        if (block_synchronization_ == nullptr)
+            throw std::runtime_error("BAR.SYNC requires a bound block synchronization instance");
+        if (block_synchronization_->isWaiting(block_warp_id_)) return;
+        if (participatingMask != warp_.active_mask_)
+            block_synchronization_->rejectPartialParticipation(block_warp_id_, barrierId);
+        const bool released = block_synchronization_->arrive(block_warp_id_, barrierId);
+        if (released)
+        {
+            if (!block_synchronization_->consumeRelease(block_warp_id_))
+                throw std::logic_error("released barrier did not mark its final arrival");
+            advanceProgramCounterUnchecked();
+        }
         return;
     }
 
