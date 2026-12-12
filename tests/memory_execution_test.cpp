@@ -161,9 +161,52 @@ bool failedLoadDoesNotPartiallyUpdateDestinations()
     return true;
 }
 
+bool effectiveAddressOverflowDoesNotPartiallyUpdateLoadDestinations()
+{
+    GlobalMemory memory;
+    const auto allocation = memory.allocate(4);
+    memory.store(allocation.base, 0x12345678u, 4);
+    ExecutionState state(parse("LDG r4, [r1+r2], 4\nEXIT"), memory);
+    for (auto& lane : state.lanes())
+    {
+        lane.general_purpose_registers[1] = allocation.base;
+        lane.general_purpose_registers[2] = 0;
+        lane.general_purpose_registers[4] = 0xabcdef01u;
+    }
+    state.lanes()[1].general_purpose_registers[1] =
+        std::numeric_limits<GlobalAddress>::max();
+    state.lanes()[1].general_purpose_registers[2] = 1;
+    const auto activeMask = state.activeMask();
+
+    try
+    {
+        state.step();
+        return false;
+    }
+    catch (const std::out_of_range& error)
+    {
+        if (std::string(error.what()).find("effective address overflow") == std::string::npos)
+            return false;
+    }
+
+    if (state.pc() != 0 || state.terminated() || state.activeMask() != activeMask)
+        return false;
+    for (const auto& lane : state.lanes())
+        if (lane.general_purpose_registers[4] != 0xabcdef01u) return false;
+    return memory.load(allocation.base, 4) == 0x12345678u;
+}
+
 bool loadRequiresMemoryBinding()
 {
     ExecutionState state(parse("LDG r0, [r1], 4\nEXIT"));
+    for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
+    {
+        auto& lane = state.lanes()[laneIndex];
+        lane.general_purpose_registers[0] = 0x12340000u + static_cast<std::uint32_t>(laneIndex);
+        lane.general_purpose_registers[1] = 0x80000000u + static_cast<std::uint32_t>(laneIndex);
+        lane.predicate_registers[0] = laneIndex % 2 == 0;
+    }
+    const auto originalLanes = state.lanes();
     try
     {
         state.step();
@@ -171,9 +214,17 @@ bool loadRequiresMemoryBinding()
     }
     catch (const std::runtime_error& error)
     {
-        return std::string(error.what()).find("requires a bound global memory") != std::string::npos
-            && state.pc() == 0;
+        if (std::string(error.what()).find("requires a bound global memory") == std::string::npos
+            || state.pc() != 0 || state.activeMask() != 0xffffffffu)
+            return false;
     }
+    for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
+        if (state.lanes()[laneIndex].general_purpose_registers
+                != originalLanes[laneIndex].general_purpose_registers
+            || state.lanes()[laneIndex].predicate_registers
+                != originalLanes[laneIndex].predicate_registers)
+            return false;
+    return true;
 }
 
 bool fullyPredicatedOffLoadNeedsNoMemory()
@@ -408,6 +459,54 @@ bool storesUsingLaneSpecificRegisterOffsets()
     return true;
 }
 
+bool memoryInstructionSuccessAdvancesToNextInstruction()
+{
+    GlobalMemory memory;
+    const auto allocation = memory.allocate(WARP_SIZE * 8);
+    ExecutionState state(parse(
+        "LDG r3, [r1], 4\n"
+        "ADD r4, r3, 1\n"
+        "STG [r2], r4, 4\n"
+        "EXIT"), memory);
+
+    for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
+    {
+        auto& registers = state.lanes()[laneIndex].general_purpose_registers;
+        registers[1] = allocation.base + static_cast<GlobalAddress>(laneIndex * 4);
+        registers[2] = allocation.base + static_cast<GlobalAddress>((WARP_SIZE + laneIndex) * 4);
+        registers[3] = 0xdeadbeefu;
+        registers[4] = 0xcafebabeu;
+        memory.store(registers[1], 0x1000u + static_cast<std::uint32_t>(laneIndex), 4);
+    }
+
+    state.step();
+    if (state.pc() != 1) return false;
+    for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
+        if (state.lanes()[laneIndex].general_purpose_registers[3]
+            != 0x1000u + static_cast<std::uint32_t>(laneIndex))
+            return false;
+
+    state.step();
+    if (state.pc() != 2) return false;
+    for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
+        if (state.lanes()[laneIndex].general_purpose_registers[4]
+            != 0x1001u + static_cast<std::uint32_t>(laneIndex))
+            return false;
+
+    state.step();
+    if (state.pc() != 3) return false;
+    for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
+    {
+        const auto address =
+            allocation.base + static_cast<GlobalAddress>((WARP_SIZE + laneIndex) * 4);
+        if (memory.load(address, 4) != 0x1001u + static_cast<std::uint32_t>(laneIndex))
+            return false;
+    }
+
+    state.step();
+    return state.terminated() && state.pc() == 4;
+}
+
 bool predicatedAndInactiveStoreLanesDoNotAccessMemory()
 {
     GlobalMemory memory;
@@ -468,11 +567,14 @@ bool zeroParticipatingStoresNeedNoMemoryBinding()
 bool participatingStoreRequiresMemoryBinding()
 {
     ExecutionState state(parse("STG [r1], r2, 4\nEXIT"));
-    for (auto& lane : state.lanes())
+    for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
     {
+        auto& lane = state.lanes()[laneIndex];
         lane.general_purpose_registers[1] = 0;
-        lane.general_purpose_registers[2] = 0x12345678u;
+        lane.general_purpose_registers[2] = 0x12345678u + static_cast<std::uint32_t>(laneIndex);
+        lane.predicate_registers[0] = laneIndex % 2 == 0;
     }
+    const auto originalLanes = state.lanes();
 
     try
     {
@@ -481,9 +583,18 @@ bool participatingStoreRequiresMemoryBinding()
     }
     catch (const std::runtime_error& error)
     {
-        return std::string(error.what()).find("STG requires a bound global memory") != std::string::npos
-            && state.pc() == 0 && !state.terminated();
+        if (std::string(error.what()).find("STG requires a bound global memory")
+                == std::string::npos
+            || state.pc() != 0 || state.terminated() || state.activeMask() != 0xffffffffu)
+            return false;
     }
+    for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
+        if (state.lanes()[laneIndex].general_purpose_registers
+                != originalLanes[laneIndex].general_purpose_registers
+            || state.lanes()[laneIndex].predicate_registers
+                != originalLanes[laneIndex].predicate_registers)
+            return false;
+    return true;
 }
 
 bool invalidStoreRangeDoesNotPartiallyModifyMemory()
@@ -671,6 +782,7 @@ int main()
     if (!loadsUsingLaneSpecificRegisterOffsets()) return 1;
     if (!predicationSkipsInactiveAndFalsePredicatedLanes()) return 1;
     if (!failedLoadDoesNotPartiallyUpdateDestinations()) return 1;
+    if (!effectiveAddressOverflowDoesNotPartiallyUpdateLoadDestinations()) return 1;
     if (!loadRequiresMemoryBinding()) return 1;
     if (!fullyPredicatedOffLoadNeedsNoMemory()) return 1;
     if (!invalidLdgOperandsAreRejected()) return 1;
@@ -680,6 +792,7 @@ int main()
     if (!rejectsInvalidLdgRegisterOffsetIndex()) return 1;
     if (!storesWidthsUsingLaneAddresses()) return 1;
     if (!storesUsingLaneSpecificRegisterOffsets()) return 1;
+    if (!memoryInstructionSuccessAdvancesToNextInstruction()) return 1;
     if (!predicatedAndInactiveStoreLanesDoNotAccessMemory()) return 1;
     if (!zeroParticipatingStoresNeedNoMemoryBinding()) return 1;
     if (!participatingStoreRequiresMemoryBinding()) return 1;
