@@ -136,9 +136,12 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
     bool isLdg = false;
     bool isStg = false;
     bool isBarrier = false;
+    bool isBra = false;
+    bool isJmp = false;
     bool isLds = false;
     bool isSts = false;
     std::uint32_t barrierId = 0;
+    std::size_t branchTarget = 0;
     switch (opcode)
     {
     case Opcode::ADD:
@@ -171,6 +174,8 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
     case Opcode::LDG: isLdg = true; break;
     case Opcode::STG: isStg = true; break;
     case Opcode::BAR_SYNC: isBarrier = true; operandCount = 1; break;
+    case Opcode::BRA: isBra = true; operandCount = 2; break;
+    case Opcode::JMP: isJmp = true; operandCount = 1; break;
     case Opcode::LDS: isLds = true; break;
     case Opcode::STS: isSts = true; break;
     case Opcode::EXIT: isExit = true; operandCount = 0; break;
@@ -185,6 +190,34 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
         if (id == nullptr || *id > 15)
             throw std::runtime_error("invalid barrier ID; expected 0 through 15");
         barrierId = *id;
+    }
+    if (isBra || isJmp)
+    {
+        const char* mnemonic = isBra ? "BRA" : "JMP";
+        const auto resolveTarget = [&](std::size_t operandIndex, const char* role)
+        {
+            const auto* label = std::get_if<LabelOperand>(&instruction.operands[operandIndex]);
+            if (label == nullptr)
+                throw std::runtime_error(std::string("invalid operands for ") + mnemonic);
+            const auto target = program_.labels.find(label->name);
+            if (target == program_.labels.end())
+                throw std::runtime_error(std::string("undefined ") + mnemonic + " "
+                    + role + " label '" + label->name + "'");
+            if (target->second >= program_.instructions.size())
+                throw std::runtime_error(std::string("invalid ") + mnemonic + " "
+                    + role + " label '" + label->name + "'; target does not identify an instruction");
+            return target->second;
+        };
+
+        branchTarget = resolveTarget(0, "target");
+        if (isBra)
+        {
+            const auto reconvergenceTarget = resolveTarget(1, "reconvergence target");
+            if (!(pc_ < branchTarget && branchTarget < reconvergenceTarget
+                  && pc_ + 1 < reconvergenceTarget))
+                throw std::runtime_error(
+                    "invalid BRA target or reconvergence ordering");
+        }
     }
 
     std::size_t predicateDestination = 0;
@@ -266,7 +299,7 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
         source1 = registerIndex(instruction.operands[1]);
         source2 = registerIndex(instruction.operands[2]);
     }
-    else if (!isExit && !isBarrier)
+    else if (!isExit && !isBarrier && !isBra && !isJmp)
     {
         destination = registerIndex(instruction.operands[0]);
         source1 = registerIndex(instruction.operands[1]);
@@ -306,6 +339,28 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
             const bool value = warp_.lanes[laneIndex].predicate_registers[instructionPredicate];
             if (value == instruction.predicate->negated) participatingMask &= ~laneBit;
         }
+    }
+
+    if (isBra || isJmp)
+    {
+        if (participatingMask != 0 && participatingMask != warp_.active_mask_)
+        {
+            if (isBra)
+                throw std::runtime_error(
+                    "divergent BRA is unsupported without Phase 2 divergence");
+            throw std::runtime_error(
+                "predicated JMP requires a uniform predicate across active lanes");
+        }
+
+        if (participatingMask == warp_.active_mask_)
+        {
+            pc_ = branchTarget;
+            return;
+        }
+        if (pc_ + 1 >= program_.instructions.size())
+            throw std::runtime_error("program ends while lanes remain active");
+        ++pc_;
+        return;
     }
 
     if (pc_ + 1 == program_.instructions.size())

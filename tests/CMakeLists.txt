@@ -178,3 +178,17 @@ else()
     target_compile_options(simtlab_barrier_execution_test PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 add_test(NAME simtlab_barrier_execution_test COMMAND simtlab_barrier_execution_test)
+
+add_executable(simtlab_branch_execution_test branch_execution_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/execution_state.cpp ${PROJECT_SOURCE_DIR}/src/block_synchronization.cpp
+    ${PROJECT_SOURCE_DIR}/src/global_memory.cpp ${PROJECT_SOURCE_DIR}/src/shared_memory.cpp
+    ${PROJECT_SOURCE_DIR}/src/parser.cpp ${PROJECT_SOURCE_DIR}/src/lexer.cpp)
+target_compile_features(simtlab_branch_execution_test PRIVATE cxx_std_20)
+target_include_directories(simtlab_branch_execution_test PRIVATE ${PROJECT_SOURCE_DIR}/include)
+set_target_properties(simtlab_branch_execution_test PROPERTIES CXX_EXTENSIONS OFF)
+if(MSVC)
+    target_compile_options(simtlab_branch_execution_test PRIVATE /W4)
+else()
+    target_compile_options(simtlab_branch_execution_test PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+add_test(NAME simtlab_branch_execution_test COMMAND simtlab_branch_execution_test)
