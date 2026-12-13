@@ -88,10 +88,10 @@ void ExecutionState::advanceProgramCounter()
             throw std::runtime_error("cannot advance past BAR.SYNC without executing it");
         const bool releasePending = block_synchronization_ != nullptr
             && block_synchronization_->releasePending(block_warp_id_);
-        if (deferred_mask_ != 0 && deferred_reconvergence_pc_
-            && (currentPc >= *deferred_reconvergence_pc_
-                || (!releasePending
-                    && *deferred_reconvergence_pc_ - currentPc == 1)))
+        if (divergent_region_
+            && (currentPc >= divergent_region_->reconvergence_pc
+                || (!releasePending && currentPc < divergent_region_->reconvergence_pc
+                    && divergent_region_->reconvergence_pc - currentPc <= 1)))
             throw std::runtime_error(
                 "BRA reconvergence is unsupported during active-lane tracking");
         if (releasePending
@@ -135,6 +135,25 @@ void ExecutionState::step()
 
 void ExecutionState::executeInstruction(const Instruction& instruction)
 {
+    if (divergent_region_
+        && pc_ == divergent_region_->reconvergence_pc)
+    {
+        if (divergent_region_->current_path == DivergentPath::Taken)
+        {
+            divergent_region_->completed_taken_mask = warp_.active_mask_;
+            warp_.active_mask_ = divergent_region_->deferred_mask;
+            divergent_region_->deferred_mask = 0;
+            divergent_region_->current_path = DivergentPath::Deferred;
+            pc_ = divergent_region_->deferred_pc;
+        }
+        else
+        {
+            warp_.active_mask_ |= divergent_region_->completed_taken_mask;
+            divergent_region_.reset();
+        }
+        return;
+    }
+
     const Opcode opcode = instruction.opcode;
     std::size_t operandCount = 3;
     bool immediateAllowed = false;
@@ -204,7 +223,7 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
     if (isBra || isJmp)
     {
         const char* mnemonic = isBra ? "BRA" : "JMP";
-        if (isBra && deferred_mask_ != 0)
+        if (isBra && divergent_region_)
             throw std::runtime_error(
                 "nested BRA is unsupported during active-lane tracking");
         const auto resolveTarget = [&](std::size_t operandIndex, const char* role)
@@ -354,19 +373,16 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
         }
     }
 
-    if (deferred_mask_ != 0 && deferred_reconvergence_pc_
-        && pc_ == *deferred_reconvergence_pc_)
-        throw std::runtime_error(
-            "BRA reconvergence is unsupported during active-lane tracking");
-
     if (isBra || isJmp)
     {
         if (participatingMask != 0 && participatingMask != warp_.active_mask_)
         {
             if (isBra)
             {
-                deferred_mask_ = warp_.active_mask_ & ~participatingMask;
-                deferred_reconvergence_pc_ = branchReconvergenceTarget;
+                divergent_region_.emplace(DivergentRegion{
+                    pc_ + 1,
+                    *branchReconvergenceTarget,
+                    warp_.active_mask_ & ~participatingMask});
                 warp_.active_mask_ = participatingMask;
                 pc_ = branchTarget;
                 return;
@@ -377,15 +393,49 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
 
         if (participatingMask == warp_.active_mask_)
         {
-            if (isJmp && deferred_mask_ != 0)
+            if (isJmp && divergent_region_
+                && branchTarget != divergent_region_->reconvergence_pc)
                 throw std::runtime_error(
-                    "JMP within a divergent region is unsupported during active-lane tracking");
+                    "JMP within a divergent region must target reconvergence");
             pc_ = branchTarget;
             return;
         }
         if (pc_ + 1 >= program_.instructions.size())
             throw std::runtime_error("program ends while lanes remain active");
         ++pc_;
+        return;
+    }
+
+    if (isExit && divergent_region_)
+    {
+        const std::uint32_t remainingMask = warp_.active_mask_ & ~participatingMask;
+        if (remainingMask != 0 && pc_ + 1 == program_.instructions.size())
+            throw std::runtime_error("program ends while lanes remain active");
+
+        if (remainingMask != 0)
+        {
+            warp_.active_mask_ = remainingMask;
+            advanceProgramCounterUnchecked();
+            return;
+        }
+
+        if (divergent_region_->current_path == DivergentPath::Taken)
+        {
+            warp_.active_mask_ = divergent_region_->deferred_mask;
+            divergent_region_->deferred_mask = 0;
+            divergent_region_->current_path = DivergentPath::Deferred;
+            pc_ = divergent_region_->deferred_pc;
+            return;
+        }
+
+        const std::uint32_t survivingTakenMask =
+            divergent_region_->completed_taken_mask;
+        if (survivingTakenMask == 0 && block_synchronization_ != nullptr)
+            block_synchronization_->retire(block_warp_id_);
+        const auto reconvergencePc = divergent_region_->reconvergence_pc;
+        divergent_region_.reset();
+        warp_.active_mask_ = survivingTakenMask;
+        pc_ = reconvergencePc;
         return;
     }
 
@@ -400,9 +450,6 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
     if (isExit)
     {
         const std::uint32_t remainingMask = warp_.active_mask_ & ~participatingMask;
-        if (remainingMask == 0 && deferred_mask_ != 0)
-            throw std::runtime_error(
-                "EXIT with deferred lanes is unsupported during active-lane tracking");
         if (remainingMask == 0 && block_synchronization_ != nullptr)
             block_synchronization_->retire(block_warp_id_);
         warp_.active_mask_ = remainingMask;
@@ -412,7 +459,7 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
 
     if (isBarrier)
     {
-        if (deferred_mask_ != 0)
+        if (divergent_region_)
             throw std::runtime_error(
                 "BAR.SYNC with deferred lanes is unsupported during active-lane tracking");
         if (block_synchronization_ == nullptr)
