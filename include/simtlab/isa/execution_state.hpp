@@ -4,11 +4,13 @@
 #include <simtlab/memory/shared_memory.hpp>
 #include <simtlab/isa/block_synchronization.hpp>
 #include <simtlab/isa/parser.hpp>
+#include <simtlab/isa/launch_geometry.hpp>
 #include <simtlab/isa/warp.hpp>
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <utility>
@@ -40,6 +42,46 @@ public:
         : program_(std::move(program))
     {
         if (program_.instructions.empty()) warp_.active_mask_ = 0;
+    }
+
+    // Bind this single-warp state to one warp in a validated launch. This adds
+    // launch SREG values and initializes inactive tail lanes; it does not create
+    // or schedule the other warps or blocks.
+    ExecutionState(Program program, const LaunchGeometry& geometry,
+                   std::uint64_t blockId, std::uint64_t warpId)
+        : ExecutionState(std::move(program), WarpLaunchContext(geometry, blockId, warpId))
+    {
+    }
+
+    // The launch context is copied by value. Memory and synchronization
+    // pointers are borrowed and must outlive this state, as in the legacy APIs.
+    ExecutionState(Program program, WarpLaunchContext launch,
+                   GlobalMemory* globalMemory = nullptr,
+                   SharedMemory* sharedMemory = nullptr,
+                   BlockSynchronization* blockSynchronization = nullptr)
+        : program_(std::move(program)), global_memory_(globalMemory),
+          shared_memory_(sharedMemory), block_synchronization_(blockSynchronization),
+          launch_(std::move(launch))
+    {
+        if (launch_->warpId() > std::numeric_limits<std::size_t>::max())
+            throw std::out_of_range("warp ID cannot be represented by block synchronization");
+        block_warp_id_ = static_cast<std::size_t>(launch_->warpId());
+        if (block_synchronization_ != nullptr)
+        {
+            if (launch_->warpsPerBlock() > std::numeric_limits<std::size_t>::max()
+                || block_synchronization_->warpCount()
+                    != static_cast<std::size_t>(launch_->warpsPerBlock()))
+                throw std::invalid_argument(
+                    "launch warp count does not match block synchronization participant count");
+            if (launch_->blockId() > std::numeric_limits<std::uint32_t>::max()
+                || block_synchronization_->blockId()
+                    != static_cast<std::uint32_t>(launch_->blockId()))
+                throw std::invalid_argument(
+                    "launch block ID does not match block synchronization ID");
+            block_synchronization_->registerWarp(
+                block_warp_id_, program_.instructions.empty());
+        }
+        warp_.active_mask_ = program_.instructions.empty() ? 0 : launch_->initialActiveMask();
     }
 
     // The caller-owned memory must outlive this execution state.
@@ -103,7 +145,7 @@ public:
     ExecutionState(const ExecutionState& other)
         : program_(other.program_), pc_(other.pc()), warp_(other.warp_),
           global_memory_(other.global_memory_), shared_memory_(other.shared_memory_),
-          divergent_region_(other.divergent_region_)
+          divergent_region_(other.divergent_region_), launch_(other.launch_)
     {
     }
     ExecutionState& operator=(const ExecutionState&) = delete;
@@ -113,7 +155,8 @@ public:
           global_memory_(other.global_memory_), shared_memory_(other.shared_memory_),
           block_synchronization_(other.block_synchronization_),
           block_warp_id_(other.block_warp_id_),
-          divergent_region_(std::move(other.divergent_region_))
+          divergent_region_(std::move(other.divergent_region_)),
+          launch_(std::move(other.launch_))
     {
         other.resetMovedFrom();
     }
@@ -161,6 +204,7 @@ private:
         block_synchronization_ = nullptr;
         block_warp_id_ = 0;
         divergent_region_.reset();
+        launch_.reset();
     }
 
     Program program_;
@@ -171,6 +215,7 @@ private:
     BlockSynchronization* block_synchronization_ = nullptr;
     std::size_t block_warp_id_ = 0;
     std::optional<DivergentRegion> divergent_region_;
+    std::optional<WarpLaunchContext> launch_;
     void executeInstruction(const Instruction& instruction);
     void advanceProgramCounterUnchecked();
 };

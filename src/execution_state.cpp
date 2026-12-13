@@ -166,6 +166,7 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
     bool isBarrier = false;
     bool isBra = false;
     bool isJmp = false;
+    bool isSreg = false;
     bool isLds = false;
     bool isSts = false;
     std::uint32_t barrierId = 0;
@@ -205,6 +206,11 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
     case Opcode::BAR_SYNC: isBarrier = true; operandCount = 1; break;
     case Opcode::BRA: isBra = true; operandCount = 2; break;
     case Opcode::JMP: isJmp = true; operandCount = 1; break;
+    case Opcode::SREG:
+        if (!launch_) throw std::runtime_error("unsupported instruction in execution state");
+        isSreg = true;
+        operandCount = 2;
+        break;
     case Opcode::LDS: isLds = true; break;
     case Opcode::STS: isSts = true; break;
     case Opcode::EXIT: isExit = true; operandCount = 0; break;
@@ -258,6 +264,8 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
     std::size_t source2 = 0;
     std::size_t source3 = 0;
     std::size_t storeSource = 0;
+    std::size_t sregDestination = 0;
+    const SpecialRegister* specialRegister = nullptr;
     bool source2IsRegister = true;
     const MemoryOperand* memoryOperand = nullptr;
     std::uint8_t memoryWidth = 0;
@@ -325,6 +333,13 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
         if (memoryWidth != 1 && memoryWidth != 2 && memoryWidth != 4)
             throw std::runtime_error("invalid memory width for STS");
     }
+    else if (isSreg)
+    {
+        sregDestination = registerIndex(instruction.operands[0]);
+        specialRegister = std::get_if<SpecialRegister>(&instruction.operands[1]);
+        if (specialRegister == nullptr)
+            throw std::runtime_error("invalid special-register operand for SREG");
+    }
     else if (hasDestinationPredicate)
     {
         predicateDestination = predicateIndex(instruction.operands[0]);
@@ -371,6 +386,54 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
             const bool value = warp_.lanes[laneIndex].predicate_registers[instructionPredicate];
             if (value == instruction.predicate->negated) participatingMask &= ~laneBit;
         }
+    }
+
+    if (isSreg)
+    {
+        if (pc_ + 1 == program_.instructions.size() && warp_.active_mask_ != 0)
+            throw std::runtime_error("program ends while lanes remain active");
+        const auto& context = *launch_;
+        const auto valueFor = [&](std::size_t laneIndex) -> std::uint32_t
+        {
+            const std::uint64_t threadId = context.warpId() * WARP_SIZE + laneIndex;
+            const auto thread = Coordinate3{
+                static_cast<std::uint32_t>(threadId % context.blockDim().x),
+                static_cast<std::uint32_t>((threadId / context.blockDim().x)
+                    % context.blockDim().y),
+                static_cast<std::uint32_t>(threadId
+                    / (static_cast<std::uint64_t>(context.blockDim().x)
+                        * context.blockDim().y))};
+            switch (*specialRegister)
+            {
+            case SpecialRegister::LANEID: return static_cast<std::uint32_t>(laneIndex);
+            case SpecialRegister::WARPID:
+                if (context.warpId() > UINT32_MAX)
+                    throw std::overflow_error("warp ID cannot be represented by SREG");
+                return static_cast<std::uint32_t>(context.warpId());
+            case SpecialRegister::TID_X: return thread.x;
+            case SpecialRegister::TID_Y: return thread.y;
+            case SpecialRegister::TID_Z: return thread.z;
+            case SpecialRegister::CTAID_X: return context.blockCoordinates().x;
+            case SpecialRegister::CTAID_Y: return context.blockCoordinates().y;
+            case SpecialRegister::CTAID_Z: return context.blockCoordinates().z;
+            case SpecialRegister::NTID_X: return context.blockDim().x;
+            case SpecialRegister::NTID_Y: return context.blockDim().y;
+            case SpecialRegister::NTID_Z: return context.blockDim().z;
+            case SpecialRegister::GRIDID_X: return context.gridDim().x;
+            case SpecialRegister::GRIDID_Y: return context.gridDim().y;
+            case SpecialRegister::GRIDID_Z: return context.gridDim().z;
+            }
+            throw std::runtime_error("unsupported special-register operand for SREG");
+        };
+        std::array<std::uint32_t, WARP_SIZE> results{};
+        for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
+            if ((participatingMask & (std::uint32_t{1} << laneIndex)) != 0)
+                results[laneIndex] = valueFor(laneIndex);
+        for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
+            if ((participatingMask & (std::uint32_t{1} << laneIndex)) != 0)
+                warp_.lanes[laneIndex].general_purpose_registers[sregDestination] = results[laneIndex];
+        advanceProgramCounterUnchecked();
+        return;
     }
 
     if (isBra || isJmp)
