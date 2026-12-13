@@ -1,5 +1,6 @@
 #include <simtlab/isa/execution_state.hpp>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
@@ -21,6 +22,31 @@ bool failsWith(ExecutionState& state, const char* messageFragment)
         return std::string(error.what()).find(messageFragment) != std::string::npos;
     }
     return false;
+}
+
+bool failsWithAdvance(ExecutionState& state, const char* messageFragment)
+{
+    try
+    {
+        state.advanceProgramCounter();
+    }
+    catch (const std::exception& error)
+    {
+        return std::string(error.what()).find(messageFragment) != std::string::npos;
+    }
+    return false;
+}
+
+bool lanesMatch(const ExecutionState& state,
+                const std::array<LaneState, WARP_SIZE>& expected)
+{
+    for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
+        if (state.lanes()[laneIndex].general_purpose_registers
+                != expected[laneIndex].general_purpose_registers
+            || state.lanes()[laneIndex].predicate_registers
+                != expected[laneIndex].predicate_registers)
+            return false;
+    return true;
 }
 
 bool jumpForwardAndPredicatedBackward()
@@ -122,20 +148,66 @@ bool mixedBranchPredicatesFailWithoutChangingState()
     if (!failsWith(jump, "predicated JMP requires a uniform predicate")
         || jump.pc() != 0 || jump.activeMask() != 0xffffffffu)
         return false;
+    return true;
+}
 
+bool mixedBraTracksTakenAndDeferredLanes()
+{
     ExecutionState branch(parse("@p0 BRA taken, reconv\nADD r0, r0, 1\n"
                                 "JMP reconv\ntaken:\nADD r1, r1, 1\n"
-                                "reconv:\nEXIT"));
+                                "reconv:\nADD r2, r2, 1\nEXIT"));
     for (std::size_t lane = 0; lane < WARP_SIZE; ++lane)
         branch.lanes()[lane].predicate_registers[0] = lane % 2 == 0;
-    if (!failsWith(branch, "divergent BRA is unsupported")
-        || branch.pc() != 0 || branch.activeMask() != 0xffffffffu)
+    branch.step();
+    constexpr std::uint32_t takenMask = 0x55555555u;
+    if (branch.pc() != 3 || branch.activeMask() != takenMask
+        || branch.terminated())
         return false;
-    for (const auto& lane : branch.lanes())
-        if (lane.general_purpose_registers[0] != 0
-            || lane.general_purpose_registers[1] != 0)
+
+    auto lanesBeforeRejectedAdvance = branch.lanes();
+    if (!failsWithAdvance(branch, "BRA reconvergence is unsupported")
+        || branch.pc() != 3 || branch.activeMask() != takenMask
+        || branch.terminated() || !lanesMatch(branch, lanesBeforeRejectedAdvance))
+        return false;
+
+    ExecutionState snapshot(branch);
+    if (snapshot.pc() != 3 || snapshot.activeMask() != takenMask
+        || snapshot.terminated())
+        return false;
+
+    branch.step();
+    if (branch.pc() != 4) return false;
+    for (std::size_t lane = 0; lane < WARP_SIZE; ++lane)
+        if (branch.lanes()[lane].general_purpose_registers[1]
+            != (lane % 2 == 0 ? 1u : 0u))
             return false;
-    return true;
+    lanesBeforeRejectedAdvance = branch.lanes();
+    if (!failsWithAdvance(branch, "BRA reconvergence is unsupported")
+        || branch.pc() != 4 || branch.activeMask() != takenMask
+        || branch.terminated() || !lanesMatch(branch, lanesBeforeRejectedAdvance))
+        return false;
+    if (!failsWith(branch, "BRA reconvergence is unsupported")
+        || branch.pc() != 4 || branch.activeMask() != takenMask
+        || branch.terminated())
+        return false;
+
+    snapshot.step();
+    return snapshot.pc() == 4
+        && failsWith(snapshot, "BRA reconvergence is unsupported")
+        && snapshot.pc() == 4 && snapshot.activeMask() == takenMask
+        && !snapshot.terminated();
+}
+
+bool ordinaryExplicitAdvancePreservesBehavior()
+{
+    ExecutionState state(parse("ADD r0, r0, 1\nEXIT"));
+    const auto lanesBeforeAdvance = state.lanes();
+    state.advanceProgramCounter();
+    if (state.pc() != 1 || state.activeMask() != 0xffffffffu
+        || state.terminated() || !lanesMatch(state, lanesBeforeAdvance))
+        return false;
+    state.step();
+    return state.terminated() && state.activeMask() == 0;
 }
 
 bool malformedBranchOperandsAndTargetsFail()
@@ -197,6 +269,8 @@ int main()
     if (!jumpForwardAndPredicatedBackward()) return 1;
     if (!uniformBraTakesOrFallsThrough()) return 1;
     if (!mixedBranchPredicatesFailWithoutChangingState()) return 1;
+    if (!mixedBraTracksTakenAndDeferredLanes()) return 1;
+    if (!ordinaryExplicitAdvancePreservesBehavior()) return 1;
     if (!malformedBranchOperandsAndTargetsFail()) return 1;
     return 0;
 }

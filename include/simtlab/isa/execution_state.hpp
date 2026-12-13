@@ -9,6 +9,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 
@@ -86,7 +87,9 @@ public:
 
     ExecutionState(const ExecutionState& other)
         : program_(other.program_), pc_(other.pc()), warp_(other.warp_),
-          global_memory_(other.global_memory_), shared_memory_(other.shared_memory_)
+          global_memory_(other.global_memory_), shared_memory_(other.shared_memory_),
+          deferred_mask_(other.deferred_mask_),
+          deferred_reconvergence_pc_(other.deferred_reconvergence_pc_)
     {
     }
     ExecutionState& operator=(const ExecutionState&) = delete;
@@ -95,7 +98,8 @@ public:
         : program_(std::move(other.program_)), pc_(other.pc_), warp_(std::move(other.warp_)),
           global_memory_(other.global_memory_), shared_memory_(other.shared_memory_),
           block_synchronization_(other.block_synchronization_),
-          block_warp_id_(other.block_warp_id_)
+          block_warp_id_(other.block_warp_id_), deferred_mask_(other.deferred_mask_),
+          deferred_reconvergence_pc_(other.deferred_reconvergence_pc_)
     {
         other.resetMovedFrom();
     }
@@ -111,7 +115,10 @@ public:
     std::array<LaneState, WARP_SIZE>& lanes() noexcept { return warp_.lanes; }
     const std::array<LaneState, WARP_SIZE>& lanes() const noexcept { return warp_.lanes; }
     std::uint32_t activeMask() const noexcept { return warp_.active_mask_; }
-    bool terminated() const noexcept { return warp_.active_mask_ == 0; }
+    bool terminated() const noexcept
+    {
+        return warp_.active_mask_ == 0 && deferred_mask_ == 0;
+    }
     bool barrierBlocked() const noexcept
     {
         return block_synchronization_ != nullptr
@@ -136,6 +143,8 @@ private:
         shared_memory_ = nullptr;
         block_synchronization_ = nullptr;
         block_warp_id_ = 0;
+        deferred_mask_ = 0;
+        deferred_reconvergence_pc_.reset();
     }
 
     Program program_;
@@ -145,6 +154,8 @@ private:
     SharedMemory* shared_memory_ = nullptr;
     BlockSynchronization* block_synchronization_ = nullptr;
     std::size_t block_warp_id_ = 0;
+    std::uint32_t deferred_mask_ = 0;
+    std::optional<std::size_t> deferred_reconvergence_pc_;
     void executeInstruction(const Instruction& instruction);
     void advanceProgramCounterUnchecked();
 };

@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <variant>
@@ -85,7 +86,15 @@ void ExecutionState::advanceProgramCounter()
         if (terminated()) throw std::out_of_range("cannot advance a terminated execution state");
         if (current != nullptr && current->opcode == Opcode::BAR_SYNC)
             throw std::runtime_error("cannot advance past BAR.SYNC without executing it");
-        if (block_synchronization_ != nullptr
+        const bool releasePending = block_synchronization_ != nullptr
+            && block_synchronization_->releasePending(block_warp_id_);
+        if (deferred_mask_ != 0 && deferred_reconvergence_pc_
+            && (currentPc >= *deferred_reconvergence_pc_
+                || (!releasePending
+                    && *deferred_reconvergence_pc_ - currentPc == 1)))
+            throw std::runtime_error(
+                "BRA reconvergence is unsupported during active-lane tracking");
+        if (releasePending
             && block_synchronization_->consumeRelease(block_warp_id_))
         {
             ++pc_;
@@ -142,6 +151,7 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
     bool isSts = false;
     std::uint32_t barrierId = 0;
     std::size_t branchTarget = 0;
+    std::optional<std::size_t> branchReconvergenceTarget;
     switch (opcode)
     {
     case Opcode::ADD:
@@ -194,6 +204,9 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
     if (isBra || isJmp)
     {
         const char* mnemonic = isBra ? "BRA" : "JMP";
+        if (isBra && deferred_mask_ != 0)
+            throw std::runtime_error(
+                "nested BRA is unsupported during active-lane tracking");
         const auto resolveTarget = [&](std::size_t operandIndex, const char* role)
         {
             const auto* label = std::get_if<LabelOperand>(&instruction.operands[operandIndex]);
@@ -212,9 +225,9 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
         branchTarget = resolveTarget(0, "target");
         if (isBra)
         {
-            const auto reconvergenceTarget = resolveTarget(1, "reconvergence target");
-            if (!(pc_ < branchTarget && branchTarget < reconvergenceTarget
-                  && pc_ + 1 < reconvergenceTarget))
+            branchReconvergenceTarget = resolveTarget(1, "reconvergence target");
+            if (!(pc_ < branchTarget && branchTarget < *branchReconvergenceTarget
+                  && pc_ + 1 < *branchReconvergenceTarget))
                 throw std::runtime_error(
                     "invalid BRA target or reconvergence ordering");
         }
@@ -341,19 +354,32 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
         }
     }
 
+    if (deferred_mask_ != 0 && deferred_reconvergence_pc_
+        && pc_ == *deferred_reconvergence_pc_)
+        throw std::runtime_error(
+            "BRA reconvergence is unsupported during active-lane tracking");
+
     if (isBra || isJmp)
     {
         if (participatingMask != 0 && participatingMask != warp_.active_mask_)
         {
             if (isBra)
-                throw std::runtime_error(
-                    "divergent BRA is unsupported without Phase 2 divergence");
+            {
+                deferred_mask_ = warp_.active_mask_ & ~participatingMask;
+                deferred_reconvergence_pc_ = branchReconvergenceTarget;
+                warp_.active_mask_ = participatingMask;
+                pc_ = branchTarget;
+                return;
+            }
             throw std::runtime_error(
                 "predicated JMP requires a uniform predicate across active lanes");
         }
 
         if (participatingMask == warp_.active_mask_)
         {
+            if (isJmp && deferred_mask_ != 0)
+                throw std::runtime_error(
+                    "JMP within a divergent region is unsupported during active-lane tracking");
             pc_ = branchTarget;
             return;
         }
@@ -374,6 +400,9 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
     if (isExit)
     {
         const std::uint32_t remainingMask = warp_.active_mask_ & ~participatingMask;
+        if (remainingMask == 0 && deferred_mask_ != 0)
+            throw std::runtime_error(
+                "EXIT with deferred lanes is unsupported during active-lane tracking");
         if (remainingMask == 0 && block_synchronization_ != nullptr)
             block_synchronization_->retire(block_warp_id_);
         warp_.active_mask_ = remainingMask;
@@ -383,6 +412,9 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
 
     if (isBarrier)
     {
+        if (deferred_mask_ != 0)
+            throw std::runtime_error(
+                "BAR.SYNC with deferred lanes is unsupported during active-lane tracking");
         if (block_synchronization_ == nullptr)
             throw std::runtime_error("BAR.SYNC requires a bound block synchronization instance");
         if (block_synchronization_->isWaiting(block_warp_id_)) return;
