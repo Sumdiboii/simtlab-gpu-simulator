@@ -138,9 +138,11 @@ Only participating lanes contribute. Predicated-off lanes and inactive lanes in 
 
 This is simplified simulator-derived bank accounting, not real GPU timing or a hardware transaction guarantee.
 
-The remaining Phase 3.6 work is planned:
+**Phase 3.6 — Divergence Statistics and Derived Execution-Statistics Reporting:** implemented through four caller-owned `PerformanceStats` counters. `conditionalBranchInstructions` counts successfully executed explicitly predicated `BRA` and `JMP` warp instructions. `uniformTakenBranches` counts cases where all active lanes participate, `uniformNotTakenBranches` counts cases where no active lanes participate, and `divergentBranches` counts supported predicated `BRA` cases where some but not all active lanes participate. The invariant is `conditionalBranchInstructions = uniformTakenBranches + uniformNotTakenBranches + divergentBranches`.
 
-- Phase 3.6: divergence statistics and derived execution-statistics reporting.
+The derived divergence rate is `divergentBranches / conditionalBranchInstructions * 100`; it is `0.0%` when no conditional branch instructions were counted. Only explicit instruction predication is included; unpredicated branches remain represented by generic control-flow statistics. Inactive partial-warp lanes and predicated-off lanes are excluded from outcome classification. Zero-participation conditional branches count as uniformly not-taken. Mixed predicated `JMP` remains unsupported and rejected without updating Phase 3.6 counters. Internal reconvergence and path-switching transitions do not count as new branch instructions.
+
+The derived metrics are exposed through `PerformanceStats` accessors. No separate text, JSON, CLI, or reporting subsystem is introduced.
 
 #### Phase 4 — Simplified SM and Occupancy — planned
 

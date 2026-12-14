@@ -137,6 +137,11 @@ struct PerformanceStats
     Counter sharedMemoryBankConflicts = 0;
     Counter sharedMemoryBankConflictRequests = 0;
 
+    Counter conditionalBranchInstructions = 0;
+    Counter uniformTakenBranches = 0;
+    Counter uniformNotTakenBranches = 0;
+    Counter divergentBranches = 0;
+
     void recordInstruction(PerformanceInstructionCategory category,
                            std::uint32_t participatingLanes) noexcept
     {
@@ -174,6 +179,13 @@ struct PerformanceStats
         if (sharedMemoryBankRequests == 0) return 0.0;
         return static_cast<double>(sharedMemoryBankConflictRequests) * 100.0
             / static_cast<double>(sharedMemoryBankRequests);
+    }
+
+    double branchDivergenceRatePercent() const noexcept
+    {
+        if (conditionalBranchInstructions == 0) return 0.0;
+        return static_cast<double>(divergentBranches) * 100.0
+            / static_cast<double>(conditionalBranchInstructions);
     }
 };
 

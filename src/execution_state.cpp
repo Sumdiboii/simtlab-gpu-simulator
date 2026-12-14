@@ -576,6 +576,16 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
 
     if (isBra || isJmp)
     {
+        const bool explicitlyPredicated = instruction.predicate.has_value();
+        const auto recordBranchOutcome = [&](bool divergent, bool taken)
+        {
+            if (!explicitlyPredicated || performance_stats_ == nullptr) return;
+            ++performance_stats_->conditionalBranchInstructions;
+            if (divergent) ++performance_stats_->divergentBranches;
+            else if (taken) ++performance_stats_->uniformTakenBranches;
+            else ++performance_stats_->uniformNotTakenBranches;
+        };
+
         if (participatingMask != 0 && participatingMask != warp_.active_mask_)
         {
             if (isBra)
@@ -586,6 +596,7 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
                     warp_.active_mask_ & ~participatingMask});
                 warp_.active_mask_ = participatingMask;
                 pc_ = branchTarget;
+                recordBranchOutcome(true, false);
                 return;
             }
             throw std::runtime_error(
@@ -599,11 +610,13 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
                 throw std::runtime_error(
                     "JMP within a divergent region must target reconvergence");
             pc_ = branchTarget;
+            recordBranchOutcome(false, true);
             return;
         }
         if (pc_ + 1 >= program_.instructions.size())
             throw std::runtime_error("program ends while lanes remain active");
         ++pc_;
+        recordBranchOutcome(false, false);
         return;
     }
 

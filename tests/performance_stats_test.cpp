@@ -852,6 +852,197 @@ bool sharedStsBatchFailureRetainsStatistics()
     }
 }
 
+bool conditionalBranchOutcomeStatistics()
+{
+    const LaunchGeometry geometry({1, 1, 1}, {32, 1, 1});
+    const auto branchProgram = parse(
+        "@p0 BRA taken, reconv\n"
+        "EXIT\n"
+        "taken:\n"
+        "EXIT\n"
+        "reconv:\n"
+        "EXIT");
+
+    PerformanceStats takenStats;
+    ExecutionState taken(branchProgram, geometry, 0, 0, &takenStats);
+    for (auto& lane : taken.lanes()) lane.predicate_registers[0] = true;
+    taken.step();
+    if (takenStats.conditionalBranchInstructions != 1
+        || takenStats.uniformTakenBranches != 1
+        || takenStats.uniformNotTakenBranches != 0
+        || takenStats.divergentBranches != 0
+        || takenStats.branchDivergenceRatePercent() != 0.0)
+        return false;
+
+    PerformanceStats notTakenStats;
+    ExecutionState notTaken(branchProgram, geometry, 0, 0, &notTakenStats);
+    for (auto& lane : notTaken.lanes()) lane.predicate_registers[0] = false;
+    notTaken.step();
+    if (notTakenStats.conditionalBranchInstructions != 1
+        || notTakenStats.uniformTakenBranches != 0
+        || notTakenStats.uniformNotTakenBranches != 1
+        || notTakenStats.divergentBranches != 0)
+        return false;
+
+    PerformanceStats divergentStats;
+    ExecutionState divergent(branchProgram, geometry, 0, 0, &divergentStats);
+    for (std::size_t lane = 0; lane < WARP_SIZE; ++lane)
+        divergent.lanes()[lane].predicate_registers[0] = lane % 2 == 0;
+    divergent.step();
+    return divergentStats.conditionalBranchInstructions == 1
+        && divergentStats.uniformTakenBranches == 0
+        && divergentStats.uniformNotTakenBranches == 0
+        && divergentStats.divergentBranches == 1
+        && divergentStats.branchDivergenceRatePercent() == 100.0
+        && divergent.activeMask() == 0x55555555u
+        && divergentStats.conditionalBranchInstructions
+            == divergentStats.uniformTakenBranches
+                + divergentStats.uniformNotTakenBranches
+                + divergentStats.divergentBranches;
+}
+
+bool conditionalJumpOutcomeStatistics()
+{
+    const LaunchGeometry geometry({1, 1, 1}, {32, 1, 1});
+    const auto program = parse("@p0 JMP target\ntarget:\nEXIT");
+
+    PerformanceStats takenStats;
+    ExecutionState taken(program, geometry, 0, 0, &takenStats);
+    for (auto& lane : taken.lanes()) lane.predicate_registers[0] = true;
+    taken.step();
+
+    PerformanceStats notTakenStats;
+    ExecutionState notTaken(program, geometry, 0, 0, &notTakenStats);
+    for (auto& lane : notTaken.lanes()) lane.predicate_registers[0] = false;
+    notTaken.step();
+
+    return takenStats.conditionalBranchInstructions == 1
+        && takenStats.uniformTakenBranches == 1
+        && takenStats.uniformNotTakenBranches == 0
+        && takenStats.divergentBranches == 0
+        && notTakenStats.conditionalBranchInstructions == 1
+        && notTakenStats.uniformTakenBranches == 0
+        && notTakenStats.uniformNotTakenBranches == 1
+        && notTakenStats.divergentBranches == 0;
+}
+
+bool mixedConditionalJumpDoesNotUpdateStatistics()
+{
+    const LaunchGeometry geometry({1, 1, 1}, {32, 1, 1});
+    PerformanceStats stats;
+    ExecutionState state(parse("@p0 JMP target\ntarget:\nEXIT"), geometry, 0, 0, &stats);
+    for (std::size_t lane = 0; lane < WARP_SIZE; ++lane)
+        state.lanes()[lane].predicate_registers[0] = lane % 2 == 0;
+    try
+    {
+        state.step();
+    }
+    catch (const std::runtime_error&)
+    {
+        return stats.instructionsExecuted == 1
+            && stats.controlFlowInstructions == 1
+            && stats.conditionalBranchInstructions == 0
+            && stats.uniformTakenBranches == 0
+            && stats.uniformNotTakenBranches == 0
+            && stats.divergentBranches == 0;
+    }
+    return false;
+}
+
+bool unpredicatedBranchesDoNotUpdateConditionalStatistics()
+{
+    const LaunchGeometry geometry({1, 1, 1}, {32, 1, 1});
+    PerformanceStats stats;
+    ExecutionState bra(parse("BRA taken, reconv\nEXIT\ntaken:\nEXIT\nreconv:\nEXIT"),
+                        geometry, 0, 0, &stats);
+    bra.step();
+    ExecutionState jmp(parse("JMP target\ntarget:\nEXIT"), geometry, 0, 0, &stats);
+    jmp.step();
+    return stats.instructionsExecuted == 2
+        && stats.controlFlowInstructions == 2
+        && stats.conditionalBranchInstructions == 0
+        && stats.uniformTakenBranches == 0
+        && stats.uniformNotTakenBranches == 0
+        && stats.divergentBranches == 0;
+}
+
+bool partialWarpAndZeroParticipationBranchStatistics()
+{
+    const LaunchGeometry geometry({1, 1, 1}, {65, 1, 1});
+    PerformanceStats stats;
+    ExecutionState state(parse("@p0 BRA taken, reconv\nEXIT\ntaken:\nEXIT\nreconv:\nEXIT"),
+                         WarpLaunchContext(geometry, 0, 2), nullptr, nullptr, nullptr, &stats);
+    state.lanes()[0].predicate_registers[0] = false;
+    for (std::size_t lane = 1; lane < WARP_SIZE; ++lane)
+        state.lanes()[lane].predicate_registers[0] = true;
+    state.step();
+    if (stats.conditionalBranchInstructions != 1
+        || stats.uniformNotTakenBranches != 1
+        || stats.divergentBranches != 0
+        || stats.laneExecutions != 0)
+        return false;
+
+    ExecutionState zero(parse("@p0 BRA taken, reconv\nEXIT\ntaken:\nEXIT\nreconv:\nEXIT"),
+                         geometry, 0, 0, &stats);
+    for (auto& lane : zero.lanes()) lane.predicate_registers[0] = false;
+    zero.step();
+    return stats.conditionalBranchInstructions == 2
+        && stats.uniformNotTakenBranches == 2
+        && stats.divergentBranches == 0
+        && stats.conditionalBranchInstructions
+            == stats.uniformTakenBranches + stats.uniformNotTakenBranches
+                + stats.divergentBranches;
+}
+
+bool branchStatisticsAggregateAcrossWarpsAndGrid()
+{
+    const LaunchGeometry geometry({2, 1, 1}, {64, 1, 1});
+    PerformanceStats stats;
+    GridExecutionState grid(parse(
+        "@p0 BRA taken, reconv\n"
+        "JMP reconv\n"
+        "taken:\n"
+        "JMP reconv\n"
+        "reconv:\n"
+        "EXIT"), geometry, 0, nullptr, &stats);
+    for (std::size_t block = 0; block < grid.blockCount(); ++block)
+        for (std::size_t warp = 0; warp < grid.blockState(block).warpCount(); ++warp)
+            for (auto& lane : grid.blockState(block).warpState(warp).lanes())
+                lane.predicate_registers[0] = true;
+    grid.run();
+    return stats.conditionalBranchInstructions == 4
+        && stats.uniformTakenBranches == 4
+        && stats.uniformNotTakenBranches == 0
+        && stats.divergentBranches == 0
+        && stats.branchDivergenceRatePercent() == 0.0
+        && stats.conditionalBranchInstructions
+            == stats.uniformTakenBranches + stats.uniformNotTakenBranches
+                + stats.divergentBranches;
+}
+
+bool reconvergenceDoesNotAddBranchStatistics()
+{
+    const LaunchGeometry geometry({1, 1, 1}, {32, 1, 1});
+    PerformanceStats stats;
+    ExecutionState state(parse(
+        "@p0 BRA taken, reconv\n"
+        "ADD r0, r0, 1\n"
+        "JMP reconv\n"
+        "taken:\n"
+        "ADD r1, r1, 1\n"
+        "reconv:\n"
+        "EXIT"), geometry, 0, 0, &stats);
+    for (std::size_t lane = 0; lane < WARP_SIZE; ++lane)
+        state.lanes()[lane].predicate_registers[0] = lane % 2 == 0;
+    for (std::size_t steps = 0; steps < 16 && !state.terminated(); ++steps)
+        state.step();
+    return state.terminated()
+        && stats.conditionalBranchInstructions == 1
+        && stats.divergentBranches == 1
+        && stats.uniformTakenBranches == 0
+        && stats.uniformNotTakenBranches == 0;
+}
+
 int main()
 {
     if (!defaultInitialization()) return 1;
@@ -880,6 +1071,13 @@ int main()
     if (!sharedLdsRangeFailureDoesNotCommitStatistics()) return 24;
     if (!sharedStsAddressFailureDoesNotCommitStatistics()) return 25;
     if (!sharedStsBatchFailureRetainsStatistics()) return 26;
+    if (!conditionalBranchOutcomeStatistics()) return 37;
+    if (!conditionalJumpOutcomeStatistics()) return 38;
+    if (!mixedConditionalJumpDoesNotUpdateStatistics()) return 39;
+    if (!unpredicatedBranchesDoNotUpdateConditionalStatistics()) return 40;
+    if (!partialWarpAndZeroParticipationBranchStatistics()) return 41;
+    if (!branchStatisticsAggregateAcrossWarpsAndGrid()) return 42;
+    if (!reconvergenceDoesNotAddBranchStatistics()) return 43;
     if (!counterUpdatesAndUtilization()) return 27;
     if (!opcodeLatencyMapping()) return 28;
     if (!everyOpcodeHasItsDeclaredCategory()) return 29;
