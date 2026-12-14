@@ -68,11 +68,11 @@ Uniform `BRA` and `JMP` execute with their resolved labels and update the common
 
 For a mixed-predicate `BRA`, the current implementation records the taken and deferred lane masks, executes the taken mask at the target first, and retains deferred-lane state. The masks are disjoint and together contain the lanes that were active at the branch. Deferred lanes keep the execution state non-terminated.
 
-This is **active-lane tracking only**. The interpreter does not switch to the deferred path or reunite masks. Reaching the saved reconvergence PC, including by explicit PC advancement, is rejected without advancing through it. Nested divergence and control-flow, barrier, or exit operations that cannot be handled safely with deferred lanes are rejected. This behavior is not full warp divergence or reconvergence.
+The interpreter switches to the deferred path when the taken path exits and reunites the surviving lanes at the declared reconvergence point. This is simplified warp divergence and reconvergence: nested divergence and control-flow, barrier, or exit operations that cannot be handled safely with deferred lanes are rejected. It is not a full hardware reconvergence model.
 
 ### 2.5 Determinism and limitations
 
-Current execution is CPU-hosted and single-threaded. It does not provide grid/block launch, thread-to-warp mapping, a general scheduler, timing counters, or occupancy modeling. Deterministic behavior and error handling are tested through the public execution interfaces.
+Current execution is CPU-hosted and single-threaded. Grid execution creates independent block states and runs blocks to completion in ascending linearized block-ID order; there is no inter-block synchronization or general scheduler. Thread-to-warp mapping, timing counters, and occupancy modeling are not provided. Deterministic behavior and error handling are tested through the public execution interfaces.
 
 ## 3. Implementation status
 
@@ -86,32 +86,31 @@ Current execution is CPU-hosted and single-threaded. It does not provide grid/bl
   - **2.2.3:** stores across active lanes.
   - **2.2.4:** inactive and predicated-off lane handling.
   - **2.2.5:** warp-level memory tests and failure atomicity.
-- **Phase 2.3 — Shared Memory:** block-local `SharedMemory` instances, LDS/STS, and basic cross-warp communication are implemented. Tests verify that independent instances are isolated. This does not implement actual multiple-block execution, which remains Phase 2.6.
+- **Phase 2.3 — Shared Memory:** block-local `SharedMemory` instances, LDS/STS, and basic cross-warp communication are implemented. Tests verify that independent instances are isolated.
 - **Phase 2.4 — Synchronization:** block-level barriers, `BAR.SYNC`, release, and deadlock/error handling.
+- **Phase 2.6 — Grid and Block Execution:** launch geometry and indexing, deterministic multi-warp block execution, and deterministic multi-block grid execution are implemented. Blocks own independent shared-memory and synchronization state while borrowing one caller-owned global-memory object.
 
 No Rust validation harness or CUDA reference source is present in the repository.
 
 ### Partially complete
 
-- **Phase 2.5 — Control Flow:** Phase 2.5.1 (basic branches) and Phase 2.5.2 (active-lane tracking) are complete and approved. Representative warp divergence, path switching, and simplified reconvergence remain.
+- **Phase 2.5 — Control Flow:** basic branches, divergent path switching, and simplified reconvergence are complete and approved. Nested or otherwise unsupported divergent control flow remains outside the model.
 
-The active-lane tracking behavior and its unsupported reconvergence boundary are described in §2.4.
+The simplified divergence behavior and its unsupported nested-control-flow boundary are described in §2.4.
 
 ### Remaining roadmap
 
 #### Phase 2 — Memory and Control Flow
 
-**2.5 Control Flow — remaining work**
+**2.5 Control Flow — current boundary**
 
-- Representative warp divergence.
-- Path switching and simplified reconvergence.
-- Preserve the established `BRA`/`JMP` behavior and retired-lane invariants. Do not treat mask tracking alone as completed divergence.
+- Preserve the established `BRA`/`JMP` behavior and retired-lane invariants.
+- Nested divergence and unsupported barrier/control-flow combinations remain rejected.
 
-**2.6 Grid and Block Execution — planned**
+**2.6 Grid and Block Execution — current boundary**
 
-- Grid/block dimensions and thread indexing.
-- Multiple warps per block.
-- Multiple blocks with independent state.
+- Grid blocks execute serially in ascending x-fastest linearized block-ID order.
+- There is no inter-block barrier, host multithreading, scheduler, timing, or occupancy model.
 
 #### Phase 3 — Performance Counters and Timing — planned
 
