@@ -1,5 +1,10 @@
 #include <simtlab/performance_stats.hpp>
+#include <simtlab/isa/grid_execution.hpp>
+#include <simtlab/isa/parser.hpp>
 
+#include <cmath>
+#include <cstdint>
+#include <array>
 #include <type_traits>
 
 using namespace simtlab;
@@ -9,14 +14,141 @@ static_assert(std::is_copy_constructible_v<PerformanceStats>);
 static_assert(std::is_copy_assignable_v<PerformanceStats>);
 static_assert(std::is_move_constructible_v<PerformanceStats>);
 static_assert(std::is_move_assignable_v<PerformanceStats>);
-static_assert(std::is_empty_v<PerformanceStats>);
+
+bool defaultInitialization()
+{
+    const PerformanceStats stats{};
+    return stats.instructionsExecuted == 0 && stats.laneExecutions == 0
+        && stats.availableLaneOpportunities == 0 && stats.arithmeticInstructions == 0
+        && stats.comparisonInstructions == 0 && stats.memoryInstructions == 0
+        && stats.controlFlowInstructions == 0
+        && stats.synchronizationInstructions == 0
+        && stats.specialRegisterInstructions == 0
+        && stats.warpActiveLaneUtilizationPercent() == 0.0;
+}
+
+bool counterUpdatesAndUtilization()
+{
+    PerformanceStats stats;
+    stats.recordInstruction(PerformanceInstructionCategory::Arithmetic, WARP_SIZE);
+    stats.recordInstruction(PerformanceInstructionCategory::ControlFlow, 16);
+    stats.recordInstruction(PerformanceInstructionCategory::Memory, 0);
+    if (stats.instructionsExecuted != 3 || stats.laneExecutions != 48
+        || stats.availableLaneOpportunities != 3 * WARP_SIZE
+        || stats.arithmeticInstructions != 1 || stats.controlFlowInstructions != 1
+        || stats.memoryInstructions != 1)
+        return false;
+    return std::abs(stats.warpActiveLaneUtilizationPercent() - 50.0) < 1e-12;
+}
+
+bool everyOpcodeHasItsDeclaredCategory()
+{
+    const std::array arithmetic = {Opcode::ADD, Opcode::SUB, Opcode::MUL, Opcode::FADD,
+        Opcode::FMUL, Opcode::FMA, Opcode::AND, Opcode::OR, Opcode::SHL, Opcode::SHR,
+        Opcode::MMA_M16N16K16};
+    const std::array comparison = {Opcode::SETP_EQ, Opcode::SETP_NE, Opcode::SETP_LT,
+        Opcode::SETP_LE, Opcode::SETP_GT, Opcode::SETP_GE, Opcode::SETP_FEQ,
+        Opcode::SETP_FNE, Opcode::SETP_FLT, Opcode::SETP_FLE, Opcode::SETP_FGT,
+        Opcode::SETP_FGE};
+    const std::array memory = {Opcode::LDG, Opcode::STG, Opcode::LDS, Opcode::STS};
+    const std::array controlFlow = {Opcode::BRA, Opcode::JMP, Opcode::EXIT};
+
+    for (const auto opcode : arithmetic)
+        if (classifyPerformanceInstruction(opcode) != PerformanceInstructionCategory::Arithmetic)
+            return false;
+    for (const auto opcode : comparison)
+        if (classifyPerformanceInstruction(opcode) != PerformanceInstructionCategory::Comparison)
+            return false;
+    for (const auto opcode : memory)
+        if (classifyPerformanceInstruction(opcode) != PerformanceInstructionCategory::Memory)
+            return false;
+    for (const auto opcode : controlFlow)
+        if (classifyPerformanceInstruction(opcode) != PerformanceInstructionCategory::ControlFlow)
+            return false;
+    return classifyPerformanceInstruction(Opcode::BAR_SYNC)
+            == PerformanceInstructionCategory::Synchronization
+        && classifyPerformanceInstruction(Opcode::SREG)
+            == PerformanceInstructionCategory::SpecialRegister;
+}
+
+bool validationFailureDoesNotIssue()
+{
+    const LaunchGeometry geometry({1, 1, 1}, {32, 1, 1});
+    auto program = parse("ADD r0, r0, 1");
+    program.instructions[0].operands[2] = MemoryWidth::WORD;
+    PerformanceStats stats;
+    ExecutionState state(std::move(program), geometry, 0, 0, &stats);
+    try
+    {
+        state.step();
+    }
+    catch (const std::runtime_error&)
+    {
+        return stats.instructionsExecuted == 0 && stats.laneExecutions == 0
+            && stats.availableLaneOpportunities == 0;
+    }
+    return false;
+}
+
+bool postIssueRuntimeFailureIsCounted()
+{
+    const LaunchGeometry geometry({1, 1, 1}, {32, 1, 1});
+    PerformanceStats stats;
+    ExecutionState state(parse("SREG r0, LANEID"), geometry, 0, 0, &stats);
+    try
+    {
+        state.step();
+    }
+    catch (const std::runtime_error&)
+    {
+        return stats.instructionsExecuted == 1 && stats.laneExecutions == WARP_SIZE
+            && stats.availableLaneOpportunities == WARP_SIZE
+            && stats.specialRegisterInstructions == 1;
+    }
+    return false;
+}
+
+bool executionStateCountsPredicationAndCategories()
+{
+    const LaunchGeometry geometry({1, 1, 1}, {32, 1, 1});
+    PerformanceStats stats;
+    ExecutionState state(parse("@p0 ADD r0, r0, 1\nEXIT"), geometry, 0, 0, &stats);
+    for (std::size_t lane = 0; lane < WARP_SIZE; ++lane)
+        state.lanes()[lane].predicate_registers[0] = lane < WARP_SIZE / 2;
+
+    state.step();
+    if (stats.instructionsExecuted != 1 || stats.laneExecutions != WARP_SIZE / 2
+        || stats.availableLaneOpportunities != WARP_SIZE
+        || stats.arithmeticInstructions != 1
+        || stats.controlFlowInstructions != 0)
+        return false;
+    state.step();
+    return stats.instructionsExecuted == 2
+        && stats.laneExecutions == WARP_SIZE + WARP_SIZE / 2
+        && stats.availableLaneOpportunities == 2 * WARP_SIZE
+        && stats.controlFlowInstructions == 1;
+}
+
+bool gridAggregatesIntoCallerOwnedStats()
+{
+    const LaunchGeometry geometry({2, 1, 1}, {32, 1, 1});
+    PerformanceStats stats;
+    GridExecutionState grid(parse("ADD r0, r0, 1\nEXIT"), geometry, 0, nullptr, &stats);
+    grid.run();
+    return stats.instructionsExecuted == 4 && stats.laneExecutions == 4 * WARP_SIZE
+        && stats.availableLaneOpportunities == 4 * WARP_SIZE
+        && stats.arithmeticInstructions == 2 * 1
+        && stats.controlFlowInstructions == 2;
+}
 
 int main()
 {
-    PerformanceStats defaultConstructed{};
-    const PerformanceStats copied = defaultConstructed;
-    PerformanceStats assigned{};
-    assigned = copied;
-    (void)assigned;
+    if (!defaultInitialization()) return 1;
+    if (!counterUpdatesAndUtilization()) return 2;
+    if (!everyOpcodeHasItsDeclaredCategory()) return 3;
+    if (!validationFailureDoesNotIssue()) return 4;
+    if (!postIssueRuntimeFailureIsCounted()) return 5;
+    if (!executionStateCountsPredicationAndCategories()) return 6;
+    if (!gridAggregatesIntoCallerOwnedStats()) return 7;
     return 0;
 }

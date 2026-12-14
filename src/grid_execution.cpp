@@ -18,7 +18,8 @@ std::size_t GridExecutionState::checkedBlockCount(const LaunchGeometry& geometry
 
 GridExecutionState::GridExecutionState(Program program, const LaunchGeometry& geometry,
                                        std::size_t sharedMemoryCapacity,
-                                       GlobalMemory* globalMemory)
+                                       GlobalMemory* globalMemory,
+                                       PerformanceStats* performanceStats)
 {
     const auto count = checkedBlockCount(geometry);
     blocks_.reserve(count);
@@ -26,7 +27,7 @@ GridExecutionState::GridExecutionState(Program program, const LaunchGeometry& ge
     {
         blocks_.push_back(std::make_unique<BlockExecutionState>(
             program, geometry, static_cast<std::uint64_t>(blockId), sharedMemoryCapacity,
-            globalMemory));
+            globalMemory, performanceStats));
     }
 }
 

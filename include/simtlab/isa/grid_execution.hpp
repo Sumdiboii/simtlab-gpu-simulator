@@ -1,6 +1,7 @@
 #pragma once
 
 #include <simtlab/isa/block_execution.hpp>
+#include <simtlab/performance_stats.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -18,7 +19,8 @@ class GridExecutionState
 public:
     GridExecutionState(Program program, const LaunchGeometry& geometry,
                        std::size_t sharedMemoryCapacity,
-                       GlobalMemory* globalMemory = nullptr);
+                       GlobalMemory* globalMemory = nullptr,
+                       PerformanceStats* performanceStats = nullptr);
 
     GridExecutionState(const GridExecutionState&) = delete;
     GridExecutionState& operator=(const GridExecutionState&) = delete;

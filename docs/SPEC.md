@@ -114,15 +114,17 @@ The simplified divergence behavior and its unsupported nested-control-flow bound
 
 #### Phase 3 — Performance Counters and Timing — in progress
 
-- **Phase 3.1 — Performance Statistics Foundation:** a standalone, default-empty `PerformanceStats` value type is implemented. It is caller-owned and is not connected to architectural execution state or execution paths.
+- **Phase 3.1 — Performance Statistics Foundation:** a standalone `PerformanceStats` value type is implemented. It remains caller-owned and separate from architectural execution state.
 
-The remaining Phase 3.2–3.6 work is planned:
+- **Phase 3.2 — Instruction and Lane Execution Counters:** counters measure issued dynamic warp instructions, lane executions, available-lane opportunities, and warp active-lane utilization. An instruction is counted after operand and predicate validation reaches the execution/issue point; a runtime exception after that point does not roll back the count. Predicated-off lanes contribute no lane executions. Each issued warp instruction contributes 32 physical lane opportunities, including unpopulated slots in partial warps. Control-flow, synchronization, special-register, arithmetic, comparison, and memory instruction categories are counted by the existing ISA classification.
+
+The remaining Phase 3.3–3.6 work is planned:
 
 Collect instruction and lane execution counts, warp active-lane utilization, global-memory instructions/bytes/transactions and coalescing efficiency, shared-memory accesses and bank conflicts/conflict rate, divergence statistics, simplified simulated cycles, and derived execution statistics.
 
 Definitions and counting rules must be explicit:
 
-- Count warp instruction issues separately from lane participation. Report active lanes and participating lanes distinctly; predication can make them differ. Lane execution counts use participating lanes. Warp active-lane utilization is the sum of active lanes at issued warp instructions divided by 32 times the number of issued warp instructions; zero issues produce 0% utilization.
+- Count issued dynamic warp instructions separately from lane participation. Report active lanes and participating lanes distinctly; predication can make them differ. Predicated-off lanes contribute no lane executions. Each issued instruction contributes 32 physical lane opportunities, including unpopulated slots in partial warps. Warp active-lane utilization is the sum of participating lanes at issued warp instructions divided by 32 times the number of issued warp instructions; zero issues produce 0% utilization.
 - Define global transactions using a fixed 128-byte segment baseline: count each distinct segment touched by one warp memory instruction, including both segments when an access crosses a boundary. Count accessed bytes as the sum of participating lane request widths. Coalescing efficiency is the number of distinct requested byte addresses divided by 128 times the segment count; with no requests, report zero bytes, zero segments, and N/A efficiency.
 - Model shared memory as 32 banks, with bank index `(byteAddress / 4) % 32`. Multiple readers of the same word broadcast and count as one bank request; distinct words mapping to the same bank conflict. Count stores by distinct `(lane, word)` requests. For each warp instruction, conflict degree is the maximum bank request count; conflict count adds `max(0, degree - 1)`. Conflict rate is the aggregate conflict count divided by aggregate bank requests over the same reporting interval; zero requests produce 0% conflict rate.
 - Define divergence counters in terms of mixed branch encounters, lane counts on each path, path switches, and reconvergences. Any derived rate must state its numerator, denominator, and zero-denominator behavior.

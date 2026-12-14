@@ -388,6 +388,13 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
         }
     }
 
+    if (performance_stats_ != nullptr)
+    {
+        performance_stats_->recordInstruction(
+            classifyPerformanceInstruction(opcode),
+            static_cast<std::uint32_t>(std::popcount(participatingMask)));
+    }
+
     if (isSreg)
     {
         if (pc_ + 1 == program_.instructions.size() && warp_.active_mask_ != 0)
