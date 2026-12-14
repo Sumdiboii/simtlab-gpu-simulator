@@ -146,6 +146,12 @@ The derived metrics are exposed through `PerformanceStats` accessors. No separat
 
 #### Phase 4 — Simplified SM and Occupancy — planned
 
+**Phase 4.1 — Simplified SM Resource Model:** implemented as a standalone `SmResourceLimits` value type for one simplified SM. It represents maximum resident blocks, maximum resident warps, maximum resident threads, total register capacity as a count of 32-bit register words, and total shared-memory capacity in bytes. All limits must be positive. The default values are `8` blocks, `16` warps, `512` threads, `32768` 32-bit register words, and `16384` bytes of shared memory; these are illustrative simulator configuration values, not hardware specifications.
+
+Phase 4.1 only defines and validates caller-provided resource limits. It does not allocate resources, calculate occupancy, track residency, schedule warps, or integrate with block/grid execution.
+
+The remaining Phase 4 work is planned:
+
 - Model SM resources and a basic deterministic warp scheduler.
 - Track ready and stalled warps and provide simplified latency hiding.
 - Estimate whole resident blocks per SM from configured warp, block, register, and shared-memory limits; do not partially admit blocks. Active warps are resident blocks times warps per block. Estimate occupancy as active warps divided by the configured maximum resident warp slots. Document resource assumptions, allocation rounding, formulas, and denominators with the reported values.
