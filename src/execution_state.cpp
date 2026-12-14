@@ -388,11 +388,16 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
         }
     }
 
+    if (isBarrier && block_synchronization_ != nullptr
+        && block_synchronization_->isWaiting(block_warp_id_))
+        return;
+
     if (performance_stats_ != nullptr)
     {
         performance_stats_->recordInstruction(
             classifyPerformanceInstruction(opcode),
             static_cast<std::uint32_t>(std::popcount(participatingMask)));
+        performance_stats_->simulatedCycles += instructionLatency(opcode);
     }
 
     if (isSreg)

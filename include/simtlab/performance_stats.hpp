@@ -4,6 +4,7 @@
 #include <simtlab/isa/warp.hpp>
 
 #include <cstdint>
+#include <exception>
 #include <stdexcept>
 
 namespace simtlab
@@ -59,6 +60,46 @@ inline PerformanceInstructionCategory classifyPerformanceInstruction(Opcode opco
     throw std::logic_error("unclassified performance instruction opcode");
 }
 
+inline std::uint64_t instructionLatency(Opcode opcode) noexcept
+{
+    switch (opcode)
+    {
+    case Opcode::MUL:
+    case Opcode::FMUL:
+    case Opcode::FMA: return 2;
+    case Opcode::MMA_M16N16K16: return 4;
+    case Opcode::ADD:
+    case Opcode::SUB:
+    case Opcode::FADD:
+    case Opcode::AND:
+    case Opcode::OR:
+    case Opcode::SHL:
+    case Opcode::SHR:
+    case Opcode::SETP_EQ:
+    case Opcode::SETP_NE:
+    case Opcode::SETP_LT:
+    case Opcode::SETP_LE:
+    case Opcode::SETP_GT:
+    case Opcode::SETP_GE:
+    case Opcode::SETP_FEQ:
+    case Opcode::SETP_FNE:
+    case Opcode::SETP_FLT:
+    case Opcode::SETP_FLE:
+    case Opcode::SETP_FGT:
+    case Opcode::SETP_FGE:
+    case Opcode::LDG:
+    case Opcode::STG:
+    case Opcode::LDS:
+    case Opcode::STS:
+    case Opcode::BRA:
+    case Opcode::JMP:
+    case Opcode::BAR_SYNC:
+    case Opcode::EXIT:
+    case Opcode::SREG: return 1;
+    }
+    std::terminate();
+}
+
 // Caller-owned performance totals. Counters measure issued dynamic warp
 // instructions: an instruction is counted after operand and predicate
 // validation, when it reaches the execution/issue point. A later runtime
@@ -73,6 +114,7 @@ struct PerformanceStats
     Counter instructionsExecuted = 0;
     Counter laneExecutions = 0;
     Counter availableLaneOpportunities = 0;
+    Counter simulatedCycles = 0;
 
     Counter arithmeticInstructions = 0;
     Counter comparisonInstructions = 0;

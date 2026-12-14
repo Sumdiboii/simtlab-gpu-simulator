@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <array>
 #include <type_traits>
+#include <utility>
 
 using namespace simtlab;
 
@@ -20,11 +21,38 @@ bool defaultInitialization()
     const PerformanceStats stats{};
     return stats.instructionsExecuted == 0 && stats.laneExecutions == 0
         && stats.availableLaneOpportunities == 0 && stats.arithmeticInstructions == 0
+        && stats.simulatedCycles == 0
         && stats.comparisonInstructions == 0 && stats.memoryInstructions == 0
         && stats.controlFlowInstructions == 0
         && stats.synchronizationInstructions == 0
         && stats.specialRegisterInstructions == 0
         && stats.warpActiveLaneUtilizationPercent() == 0.0;
+}
+
+bool opcodeLatencyMapping()
+{
+    return instructionLatency(Opcode::ADD) == 1
+        && instructionLatency(Opcode::SUB) == 1
+        && instructionLatency(Opcode::FADD) == 1
+        && instructionLatency(Opcode::AND) == 1
+        && instructionLatency(Opcode::OR) == 1
+        && instructionLatency(Opcode::SHL) == 1
+        && instructionLatency(Opcode::SHR) == 1
+        && instructionLatency(Opcode::MUL) == 2
+        && instructionLatency(Opcode::FMUL) == 2
+        && instructionLatency(Opcode::FMA) == 2
+        && instructionLatency(Opcode::MMA_M16N16K16) == 4
+        && instructionLatency(Opcode::SETP_EQ) == 1
+        && instructionLatency(Opcode::SETP_FGE) == 1
+        && instructionLatency(Opcode::LDG) == 1
+        && instructionLatency(Opcode::STG) == 1
+        && instructionLatency(Opcode::LDS) == 1
+        && instructionLatency(Opcode::STS) == 1
+        && instructionLatency(Opcode::BRA) == 1
+        && instructionLatency(Opcode::JMP) == 1
+        && instructionLatency(Opcode::EXIT) == 1
+        && instructionLatency(Opcode::BAR_SYNC) == 1
+        && instructionLatency(Opcode::SREG) == 1;
 }
 
 bool counterUpdatesAndUtilization()
@@ -85,7 +113,7 @@ bool validationFailureDoesNotIssue()
     catch (const std::runtime_error&)
     {
         return stats.instructionsExecuted == 0 && stats.laneExecutions == 0
-            && stats.availableLaneOpportunities == 0;
+            && stats.availableLaneOpportunities == 0 && stats.simulatedCycles == 0;
     }
     return false;
 }
@@ -103,6 +131,7 @@ bool postIssueRuntimeFailureIsCounted()
     {
         return stats.instructionsExecuted == 1 && stats.laneExecutions == WARP_SIZE
             && stats.availableLaneOpportunities == WARP_SIZE
+            && stats.simulatedCycles == 1
             && stats.specialRegisterInstructions == 1;
     }
     return false;
@@ -119,6 +148,7 @@ bool executionStateCountsPredicationAndCategories()
     state.step();
     if (stats.instructionsExecuted != 1 || stats.laneExecutions != WARP_SIZE / 2
         || stats.availableLaneOpportunities != WARP_SIZE
+        || stats.simulatedCycles != 1
         || stats.arithmeticInstructions != 1
         || stats.controlFlowInstructions != 0)
         return false;
@@ -126,6 +156,7 @@ bool executionStateCountsPredicationAndCategories()
     return stats.instructionsExecuted == 2
         && stats.laneExecutions == WARP_SIZE + WARP_SIZE / 2
         && stats.availableLaneOpportunities == 2 * WARP_SIZE
+        && stats.simulatedCycles == 2
         && stats.controlFlowInstructions == 1;
 }
 
@@ -137,18 +168,60 @@ bool gridAggregatesIntoCallerOwnedStats()
     grid.run();
     return stats.instructionsExecuted == 4 && stats.laneExecutions == 4 * WARP_SIZE
         && stats.availableLaneOpportunities == 4 * WARP_SIZE
+        && stats.simulatedCycles == 4
         && stats.arithmeticInstructions == 2 * 1
         && stats.controlFlowInstructions == 2;
+}
+
+bool partialWarpUsesFixedLatency()
+{
+    const LaunchGeometry geometry({1, 1, 1}, {65, 1, 1});
+    PerformanceStats stats;
+    BlockExecutionState block(parse("EXIT"), geometry, 0, 0, nullptr, &stats);
+    block.run();
+    return stats.instructionsExecuted == 3 && stats.laneExecutions == 65
+        && stats.availableLaneOpportunities == 3 * WARP_SIZE
+        && stats.simulatedCycles == 3;
+}
+
+bool barrierWaitingDoesNotAddCycles()
+{
+    const LaunchGeometry geometry({1, 1, 1}, {64, 1, 1});
+    BlockSynchronization synchronization(0, 2);
+    PerformanceStats stats;
+    const auto program = parse("BAR.SYNC 0\nEXIT");
+    ExecutionState first(program, WarpLaunchContext(geometry, 0, 0), nullptr, nullptr,
+                         &synchronization, &stats);
+    ExecutionState second(program, WarpLaunchContext(geometry, 0, 1), nullptr, nullptr,
+                          &synchronization);
+    first.step();
+    if (stats.simulatedCycles != 1 || !first.barrierBlocked())
+        return false;
+    first.step();
+    return stats.simulatedCycles == 1 && first.barrierBlocked();
+}
+
+bool zeroInstructionGridHasZeroCycles()
+{
+    const LaunchGeometry geometry({2, 1, 1}, {32, 1, 1});
+    PerformanceStats stats;
+    GridExecutionState grid(parse(""), geometry, 0, nullptr, &stats);
+    grid.run();
+    return stats.instructionsExecuted == 0 && stats.simulatedCycles == 0;
 }
 
 int main()
 {
     if (!defaultInitialization()) return 1;
     if (!counterUpdatesAndUtilization()) return 2;
-    if (!everyOpcodeHasItsDeclaredCategory()) return 3;
-    if (!validationFailureDoesNotIssue()) return 4;
-    if (!postIssueRuntimeFailureIsCounted()) return 5;
-    if (!executionStateCountsPredicationAndCategories()) return 6;
-    if (!gridAggregatesIntoCallerOwnedStats()) return 7;
+    if (!opcodeLatencyMapping()) return 3;
+    if (!everyOpcodeHasItsDeclaredCategory()) return 4;
+    if (!validationFailureDoesNotIssue()) return 5;
+    if (!postIssueRuntimeFailureIsCounted()) return 6;
+    if (!executionStateCountsPredicationAndCategories()) return 7;
+    if (!partialWarpUsesFixedLatency()) return 8;
+    if (!barrierWaitingDoesNotAddCycles()) return 9;
+    if (!zeroInstructionGridHasZeroCycles()) return 10;
+    if (!gridAggregatesIntoCallerOwnedStats()) return 11;
     return 0;
 }

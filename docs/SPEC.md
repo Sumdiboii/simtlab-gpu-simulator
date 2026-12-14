@@ -118,7 +118,11 @@ The simplified divergence behavior and its unsupported nested-control-flow bound
 
 - **Phase 3.2 — Instruction and Lane Execution Counters:** counters measure issued dynamic warp instructions, lane executions, available-lane opportunities, and warp active-lane utilization. An instruction is counted after operand and predicate validation reaches the execution/issue point; a runtime exception after that point does not roll back the count. Predicated-off lanes contribute no lane executions. Each issued warp instruction contributes 32 physical lane opportunities, including unpopulated slots in partial warps. Control-flow, synchronization, special-register, arithmetic, comparison, and memory instruction categories are counted by the existing ISA classification.
 
-The remaining Phase 3.3–3.6 work is planned:
+**Phase 3.3 — Simplified Instruction Latency and Cycle Accounting:** implemented as fixed illustrative simulator estimates. `ADD`, `FADD`, `SUB`, `AND`, `OR`, `SHL`, `SHR`, all comparisons, memory instructions, control-flow instructions, synchronization, and special-register instructions cost 1 cycle; `MUL`, `FMUL`, and `FMA` cost 2 cycles; `MMA.M16N16K16` maps to 4 cycles. MMA remains unsupported by execution and is not enabled by this phase.
+
+Cycle accounting occurs at the Phase 3.2 issue point after operand and predicate validation. Each issued dynamic warp instruction adds its fixed latency once, including predicated-off instructions and partial warps. Validation failures before issue add no cycles; runtime exceptions after issue do not roll back cycles. Predicated-off lanes contribute no lane executions, and each instruction retains the 32-lane physical opportunity convention. A blocked warp adds no cycles while waiting at a barrier; an issued `BAR.SYNC` contributes once. Internal reconvergence transitions add no cycles. `simulatedCycles` is an aggregate estimated warp-instruction-cycle count across serially executed warps and blocks, not elapsed GPU grid time. These constants are illustrative simulator estimates, not hardware-derived measurements.
+
+The remaining Phase 3.4–3.6 work is planned:
 
 Collect instruction and lane execution counts, warp active-lane utilization, global-memory instructions/bytes/transactions and coalescing efficiency, shared-memory accesses and bank conflicts/conflict rate, divergence statistics, simplified simulated cycles, and derived execution statistics.
 
