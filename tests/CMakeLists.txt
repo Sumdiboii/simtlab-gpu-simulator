@@ -243,3 +243,22 @@ else()
     target_compile_options(simtlab_grid_execution_test PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 add_test(NAME simtlab_grid_execution_test COMMAND simtlab_grid_execution_test)
+
+add_executable(simtlab_performance_stats_test performance_stats_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/lexer.cpp
+    ${PROJECT_SOURCE_DIR}/src/parser.cpp
+    ${PROJECT_SOURCE_DIR}/src/execution_state.cpp
+    ${PROJECT_SOURCE_DIR}/src/block_execution.cpp
+    ${PROJECT_SOURCE_DIR}/src/grid_execution.cpp
+    ${PROJECT_SOURCE_DIR}/src/block_synchronization.cpp
+    ${PROJECT_SOURCE_DIR}/src/global_memory.cpp
+    ${PROJECT_SOURCE_DIR}/src/shared_memory.cpp)
+target_compile_features(simtlab_performance_stats_test PRIVATE cxx_std_20)
+target_include_directories(simtlab_performance_stats_test PRIVATE ${PROJECT_SOURCE_DIR}/include)
+set_target_properties(simtlab_performance_stats_test PROPERTIES CXX_EXTENSIONS OFF)
+if(MSVC)
+    target_compile_options(simtlab_performance_stats_test PRIVATE /W4)
+else()
+    target_compile_options(simtlab_performance_stats_test PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+add_test(NAME simtlab_performance_stats_test COMMAND simtlab_performance_stats_test)

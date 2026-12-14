@@ -28,7 +28,8 @@ BlockExecutionState::BlockExecutionState(Program program,
                                          const LaunchGeometry& geometry,
                                          std::uint64_t blockId,
                                          std::size_t sharedMemoryCapacity,
-                                         GlobalMemory* globalMemory)
+                                         GlobalMemory* globalMemory,
+                                         PerformanceStats* performanceStats)
     : geometry_(geometry), block_id_(checkedBlockId(geometry_, blockId)),
       warp_count_(checkedWarpCount(geometry_)), global_memory_(globalMemory),
       shared_memory_(sharedMemoryCapacity),
@@ -40,7 +41,7 @@ BlockExecutionState::BlockExecutionState(Program program,
         warps_.emplace_back(
             program,
             WarpLaunchContext(geometry_, block_id_, static_cast<std::uint64_t>(warpId)),
-            global_memory_, &shared_memory_, &synchronization_);
+            global_memory_, &shared_memory_, &synchronization_, performanceStats);
     }
 }
 

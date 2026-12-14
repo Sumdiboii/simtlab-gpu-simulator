@@ -5,6 +5,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <exception>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -388,6 +389,143 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
         }
     }
 
+    if (isBarrier && block_synchronization_ != nullptr
+        && block_synchronization_->isWaiting(block_warp_id_))
+        return;
+
+    if (performance_stats_ != nullptr)
+    {
+        performance_stats_->recordInstruction(
+            classifyPerformanceInstruction(opcode),
+            static_cast<std::uint32_t>(std::popcount(participatingMask)));
+        performance_stats_->simulatedCycles += instructionLatency(opcode);
+    }
+
+    std::array<GlobalAddress, WARP_SIZE> globalAddresses{};
+    std::array<std::exception_ptr, WARP_SIZE> globalAddressErrors{};
+    const auto collectGlobalMemoryAddresses = [&]
+    {
+        for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
+        {
+            const std::uint32_t laneBit = std::uint32_t{1} << laneIndex;
+            if ((participatingMask & laneBit) == 0) continue;
+            try
+            {
+                globalAddresses[laneIndex] =
+                    checkedEffectiveAddress(*memoryOperand, warp_.lanes[laneIndex]);
+            }
+            catch (...)
+            {
+                globalAddressErrors[laneIndex] = std::current_exception();
+            }
+        }
+    };
+
+    const auto hasGlobalAddressFailure = [&]
+    {
+        for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
+            if (globalAddressErrors[laneIndex] != nullptr) return true;
+        return false;
+    };
+
+    const auto commitGlobalMemoryStatistics = [&](bool isLoad)
+    {
+        std::array<std::uint64_t, WARP_SIZE * 4> distinctBytes{};
+        std::array<std::uint64_t, WARP_SIZE * 2> segments{};
+        std::size_t distinctByteCount = 0;
+        std::size_t segmentCount = 0;
+        std::size_t participatingLaneCount = 0;
+
+        for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
+        {
+            const std::uint32_t laneBit = std::uint32_t{1} << laneIndex;
+            if ((participatingMask & laneBit) == 0) continue;
+            ++participatingLaneCount;
+
+            const auto address = static_cast<std::uint64_t>(globalAddresses[laneIndex]);
+            const auto width = static_cast<std::uint64_t>(memoryWidth);
+            const auto lastByte = address + width - 1;
+            const auto firstSegment = address / 128;
+            const auto lastSegment = lastByte / 128;
+            for (auto segment = firstSegment; segment <= lastSegment; ++segment)
+            {
+                bool alreadyPresent = false;
+                for (std::size_t index = 0; index < segmentCount; ++index)
+                    if (segments[index] == segment) alreadyPresent = true;
+                if (!alreadyPresent) segments[segmentCount++] = segment;
+            }
+
+            for (std::uint64_t byte = address; byte <= lastByte; ++byte)
+            {
+                bool alreadyPresent = false;
+                for (std::size_t index = 0; index < distinctByteCount; ++index)
+                    if (distinctBytes[index] == byte) alreadyPresent = true;
+                if (!alreadyPresent) distinctBytes[distinctByteCount++] = byte;
+            }
+        }
+
+        if (performance_stats_ != nullptr)
+        {
+            if (isLoad) ++performance_stats_->globalLoadInstructions;
+            else ++performance_stats_->globalStoreInstructions;
+            performance_stats_->globalMemoryBytesRequested +=
+                static_cast<PerformanceStats::Counter>(participatingLaneCount)
+                * memoryWidth;
+            performance_stats_->globalMemorySegmentTransactions += segmentCount;
+            performance_stats_->globalMemoryDistinctRequestedBytes += distinctByteCount;
+            performance_stats_->globalMemoryIdealSegmentTransactions +=
+                (distinctByteCount + 127) / 128;
+        }
+    };
+
+    const auto commitSharedMemoryStatistics = [&](bool isLoad,
+                                                   const std::array<SharedAddress, WARP_SIZE>& addresses)
+    {
+        std::array<std::array<std::uint64_t, WARP_SIZE>, 32> bankWords{};
+        std::array<std::size_t, 32> bankWordCounts{};
+        std::size_t bankAccesses = 0;
+        std::size_t bankRequests = 0;
+        std::size_t bankConflicts = 0;
+        std::size_t conflictRequests = 0;
+
+        for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
+        {
+            const std::uint32_t laneBit = std::uint32_t{1} << laneIndex;
+            if ((participatingMask & laneBit) == 0) continue;
+
+            const auto bankWord = addresses[laneIndex] / 4;
+            const auto bank = static_cast<std::size_t>(bankWord % 32);
+            bool alreadyPresent = false;
+            for (std::size_t index = 0; index < bankWordCounts[bank]; ++index)
+                if (bankWords[bank][index] == bankWord) alreadyPresent = true;
+            if (!alreadyPresent)
+            {
+                if (bankWordCounts[bank] == 0) ++bankAccesses;
+                bankWords[bank][bankWordCounts[bank]++] = bankWord;
+                ++bankRequests;
+            }
+        }
+
+        for (const auto count : bankWordCounts)
+        {
+            if (count > 1)
+            {
+                ++bankConflicts;
+                conflictRequests += count - 1;
+            }
+        }
+
+        if (performance_stats_ != nullptr)
+        {
+            if (isLoad) ++performance_stats_->sharedLoadInstructions;
+            else ++performance_stats_->sharedStoreInstructions;
+            performance_stats_->sharedMemoryBankAccesses += bankAccesses;
+            performance_stats_->sharedMemoryBankRequests += bankRequests;
+            performance_stats_->sharedMemoryBankConflicts += bankConflicts;
+            performance_stats_->sharedMemoryBankConflictRequests += conflictRequests;
+        }
+    };
+
     if (isSreg)
     {
         if (pc_ + 1 == program_.instructions.size() && warp_.active_mask_ != 0)
@@ -438,6 +576,16 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
 
     if (isBra || isJmp)
     {
+        const bool explicitlyPredicated = instruction.predicate.has_value();
+        const auto recordBranchOutcome = [&](bool divergent, bool taken)
+        {
+            if (!explicitlyPredicated || performance_stats_ == nullptr) return;
+            ++performance_stats_->conditionalBranchInstructions;
+            if (divergent) ++performance_stats_->divergentBranches;
+            else if (taken) ++performance_stats_->uniformTakenBranches;
+            else ++performance_stats_->uniformNotTakenBranches;
+        };
+
         if (participatingMask != 0 && participatingMask != warp_.active_mask_)
         {
             if (isBra)
@@ -448,6 +596,7 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
                     warp_.active_mask_ & ~participatingMask});
                 warp_.active_mask_ = participatingMask;
                 pc_ = branchTarget;
+                recordBranchOutcome(true, false);
                 return;
             }
             throw std::runtime_error(
@@ -461,11 +610,13 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
                 throw std::runtime_error(
                     "JMP within a divergent region must target reconvergence");
             pc_ = branchTarget;
+            recordBranchOutcome(false, true);
             return;
         }
         if (pc_ + 1 >= program_.instructions.size())
             throw std::runtime_error("program ends while lanes remain active");
         ++pc_;
+        recordBranchOutcome(false, false);
         return;
     }
 
@@ -545,12 +696,20 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
         if (participatingMask != 0 && global_memory_ == nullptr)
             throw std::runtime_error("LDG requires a bound global memory instance");
 
+        if (participatingMask != 0)
+        {
+            collectGlobalMemoryAddresses();
+            if (!hasGlobalAddressFailure()) commitGlobalMemoryStatistics(true);
+        }
+
         for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
         {
             const std::uint32_t laneBit = std::uint32_t{1} << laneIndex;
             if ((participatingMask & laneBit) == 0) continue;
-            const auto address = checkedEffectiveAddress(*memoryOperand, warp_.lanes[laneIndex]);
-            integerResults[laneIndex] = global_memory_->load(address, memoryWidth);
+            if (globalAddressErrors[laneIndex] != nullptr)
+                std::rethrow_exception(globalAddressErrors[laneIndex]);
+            integerResults[laneIndex] =
+                global_memory_->load(globalAddresses[laneIndex], memoryWidth);
         }
 
         for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
@@ -566,6 +725,15 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
         if (participatingMask != 0 && global_memory_ == nullptr)
             throw std::runtime_error("STG requires a bound global memory instance");
 
+        if (participatingMask != 0) collectGlobalMemoryAddresses();
+        if (participatingMask != 0 && hasGlobalAddressFailure())
+        {
+            for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
+                if (globalAddressErrors[laneIndex] != nullptr)
+                    std::rethrow_exception(globalAddressErrors[laneIndex]);
+        }
+        if (participatingMask != 0) commitGlobalMemoryStatistics(false);
+
         std::vector<GlobalStore> stores;
         stores.reserve(WARP_SIZE);
         for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
@@ -574,7 +742,7 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
             if ((participatingMask & laneBit) == 0) continue;
             const auto& lane = warp_.lanes[laneIndex];
             stores.push_back({
-                checkedEffectiveAddress(*memoryOperand, lane),
+                globalAddresses[laneIndex],
                 lane.general_purpose_registers[storeSource],
                 memoryWidth});
         }
@@ -598,6 +766,8 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
                 checkedEffectiveAddress(*memoryOperand, warp_.lanes[laneIndex]);
             shared_memory_->validateRange(addresses[laneIndex], memoryWidth);
         }
+
+        if (participatingMask != 0) commitSharedMemoryStatistics(true, addresses);
 
         for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
         {
@@ -626,16 +796,20 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
 
         std::vector<SharedStore> stores;
         stores.reserve(WARP_SIZE);
+        std::array<SharedAddress, WARP_SIZE> addresses{};
         for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
         {
             const std::uint32_t laneBit = std::uint32_t{1} << laneIndex;
             if ((participatingMask & laneBit) == 0) continue;
             const auto& lane = warp_.lanes[laneIndex];
+            addresses[laneIndex] = checkedEffectiveAddress(*memoryOperand, lane);
             stores.push_back({
-                checkedEffectiveAddress(*memoryOperand, lane),
+                addresses[laneIndex],
                 lane.general_purpose_registers[storeSource],
                 memoryWidth});
         }
+
+        if (participatingMask != 0) commitSharedMemoryStatistics(false, addresses);
 
         if (!stores.empty()) shared_memory_->storeBatch(stores);
         advanceProgramCounterUnchecked();

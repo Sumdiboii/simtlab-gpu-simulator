@@ -5,6 +5,7 @@
 #include <simtlab/isa/launch_geometry.hpp>
 #include <simtlab/memory/global_memory.hpp>
 #include <simtlab/memory/shared_memory.hpp>
+#include <simtlab/performance_stats.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -20,7 +21,8 @@ class BlockExecutionState
 public:
     BlockExecutionState(Program program, const LaunchGeometry& geometry,
                         std::uint64_t blockId, std::size_t sharedMemoryCapacity,
-                        GlobalMemory* globalMemory = nullptr);
+                        GlobalMemory* globalMemory = nullptr,
+                        PerformanceStats* performanceStats = nullptr);
 
     BlockExecutionState(const BlockExecutionState&) = delete;
     BlockExecutionState& operator=(const BlockExecutionState&) = delete;
