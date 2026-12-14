@@ -2,11 +2,13 @@
 #include <simtlab/isa/grid_execution.hpp>
 #include <simtlab/isa/parser.hpp>
 #include <simtlab/memory/global_memory.hpp>
+#include <simtlab/memory/shared_memory.hpp>
 
 #include <cmath>
 #include <cstdint>
 #include <exception>
 #include <array>
+#include <limits>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -36,6 +38,13 @@ bool defaultInitialization()
         && stats.globalMemoryDistinctRequestedBytes == 0
         && stats.globalMemoryIdealSegmentTransactions == 0
         && stats.globalMemoryCoalescingEfficiencyPercent() == 0.0
+        && stats.sharedLoadInstructions == 0
+        && stats.sharedStoreInstructions == 0
+        && stats.sharedMemoryBankAccesses == 0
+        && stats.sharedMemoryBankRequests == 0
+        && stats.sharedMemoryBankConflicts == 0
+        && stats.sharedMemoryBankConflictRequests == 0
+        && stats.sharedMemoryBankConflictRatePercent() == 0.0
         && stats.warpActiveLaneUtilizationPercent() == 0.0;
 }
 
@@ -519,7 +528,328 @@ bool zeroParticipationSkipsGlobalMemoryStatistics()
         && stats.globalMemoryBytesRequested == 0
         && stats.globalMemoryDistinctRequestedBytes == 0
         && stats.globalMemorySegmentTransactions == 0
-        && stats.globalMemoryIdealSegmentTransactions == 0;
+        && stats.globalMemoryIdealSegmentTransactions == 0
+        && stats.sharedLoadInstructions == 0
+        && stats.sharedStoreInstructions == 0
+        && stats.sharedMemoryBankAccesses == 0
+        && stats.sharedMemoryBankRequests == 0
+        && stats.sharedMemoryBankConflicts == 0
+        && stats.sharedMemoryBankConflictRequests == 0;
+}
+
+bool sharedConflictFreeAccesses()
+{
+    const LaunchGeometry geometry({1, 1, 1}, {32, 1, 1});
+    SharedMemory shared(256);
+    PerformanceStats stats;
+    ExecutionState state(parse("LDS r0, [r1], 4\nEXIT"),
+                         WarpLaunchContext(geometry, 0, 0), nullptr, &shared, nullptr, &stats);
+    for (std::size_t lane = 0; lane < WARP_SIZE; ++lane)
+        state.lanes()[lane].general_purpose_registers[1] = static_cast<std::uint32_t>(lane * 4);
+    state.step();
+    return stats.sharedLoadInstructions == 1
+        && stats.sharedStoreInstructions == 0
+        && stats.sharedMemoryBankAccesses == 32
+        && stats.sharedMemoryBankRequests == 32
+        && stats.sharedMemoryBankConflicts == 0
+        && stats.sharedMemoryBankConflictRequests == 0
+        && stats.sharedMemoryBankConflictRatePercent() == 0.0;
+}
+
+bool sharedDistinctWordsConflictInOneBank()
+{
+    const LaunchGeometry geometry({1, 1, 1}, {32, 1, 1});
+    SharedMemory shared(32 * 128 + 4);
+    PerformanceStats stats;
+    ExecutionState state(parse("LDS r0, [r1], 4\nEXIT"),
+                         WarpLaunchContext(geometry, 0, 0), nullptr, &shared, nullptr, &stats);
+    for (std::size_t lane = 0; lane < WARP_SIZE; ++lane)
+        state.lanes()[lane].general_purpose_registers[1] =
+            static_cast<std::uint32_t>(lane * 128);
+    state.step();
+    return stats.sharedMemoryBankAccesses == 1
+        && stats.sharedMemoryBankRequests == 32
+        && stats.sharedMemoryBankConflicts == 1
+        && stats.sharedMemoryBankConflictRequests == 31
+        && stats.sharedMemoryBankConflictRatePercent() == 96.875;
+}
+
+bool sharedBroadcastIsNotAConflict()
+{
+    const LaunchGeometry geometry({1, 1, 1}, {32, 1, 1});
+    SharedMemory shared(16);
+    PerformanceStats stats;
+    ExecutionState state(parse("LDS r0, [r1], 4\nEXIT"),
+                         WarpLaunchContext(geometry, 0, 0), nullptr, &shared, nullptr, &stats);
+    for (auto& lane : state.lanes()) lane.general_purpose_registers[1] = 0;
+    state.step();
+    return stats.sharedMemoryBankAccesses == 1
+        && stats.sharedMemoryBankRequests == 1
+        && stats.sharedMemoryBankConflicts == 0
+        && stats.sharedMemoryBankConflictRequests == 0;
+}
+
+bool sharedDuplicateAndDistinctWordsAreSeparated()
+{
+    const LaunchGeometry geometry({1, 1, 1}, {32, 1, 1});
+    SharedMemory shared(256);
+    PerformanceStats stats;
+    ExecutionState state(parse("@p0 LDS r0, [r1-1], 4\nEXIT"),
+                         WarpLaunchContext(geometry, 0, 0), nullptr, &shared, nullptr, &stats);
+    for (std::size_t lane = 0; lane < WARP_SIZE; ++lane)
+    {
+        state.lanes()[lane].predicate_registers[0] = lane < 3;
+        state.lanes()[lane].general_purpose_registers[1] = lane < 2 ? 1 : 129;
+        if (lane >= 3) state.lanes()[lane].general_purpose_registers[1] = 0;
+    }
+    state.step();
+    return stats.sharedLoadInstructions == 1
+        && stats.sharedStoreInstructions == 0
+        && stats.sharedMemoryBankAccesses == 1
+        && stats.sharedMemoryBankRequests == 2
+        && stats.sharedMemoryBankConflicts == 1
+        && stats.sharedMemoryBankConflictRequests == 1
+        && stats.sharedMemoryBankConflictRatePercent() == 50.0;
+}
+
+bool sharedStoreConflictAccounting()
+{
+    const LaunchGeometry geometry({1, 1, 1}, {32, 1, 1});
+    SharedMemory shared(32 * 128 + 4);
+    PerformanceStats stats;
+    ExecutionState state(parse("STS [r1], r2, 4\nEXIT"),
+                         WarpLaunchContext(geometry, 0, 0), nullptr, &shared, nullptr, &stats);
+    for (std::size_t lane = 0; lane < WARP_SIZE; ++lane)
+    {
+        state.lanes()[lane].general_purpose_registers[1] =
+            static_cast<std::uint32_t>(lane * 128);
+        state.lanes()[lane].general_purpose_registers[2] = 0x12340000u;
+    }
+    state.step();
+    return stats.sharedLoadInstructions == 0
+        && stats.sharedStoreInstructions == 1
+        && stats.sharedMemoryBankAccesses == 1
+        && stats.sharedMemoryBankRequests == 32
+        && stats.sharedMemoryBankConflicts == 1
+        && stats.sharedMemoryBankConflictRequests == 31;
+}
+
+bool sharedUnalignedAccessUsesStartingBankWord()
+{
+    const LaunchGeometry geometry({1, 1, 1}, {32, 1, 1});
+    SharedMemory shared(16);
+    PerformanceStats stats;
+    ExecutionState state(parse("@p0 LDS r0, [r1], 4\nEXIT"),
+                         WarpLaunchContext(geometry, 0, 0), nullptr, &shared, nullptr, &stats);
+    for (std::size_t lane = 0; lane < WARP_SIZE; ++lane)
+    {
+        state.lanes()[lane].predicate_registers[0] = lane < 2;
+        state.lanes()[lane].general_purpose_registers[1] = lane == 0 ? 3 : 4;
+    }
+    state.step();
+    return stats.sharedMemoryBankAccesses == 2
+        && stats.sharedMemoryBankRequests == 2
+        && stats.sharedMemoryBankConflicts == 0
+        && stats.sharedMemoryBankConflictRequests == 0;
+}
+
+bool zeroParticipationSkipsSharedMemoryStatistics()
+{
+    const LaunchGeometry geometry({1, 1, 1}, {32, 1, 1});
+    PerformanceStats stats;
+    ExecutionState state(parse(
+        "@p0 LDS r0, [r1], 4\n"
+        "@p0 STS [r1], r2, 4\n"
+        "EXIT"), geometry, 0, 0, &stats);
+    for (auto& lane : state.lanes())
+    {
+        lane.predicate_registers[0] = false;
+        lane.general_purpose_registers[1] = std::numeric_limits<std::uint32_t>::max();
+    }
+
+    state.step();
+    state.step();
+    return stats.instructionsExecuted == 2
+        && stats.laneExecutions == 0
+        && stats.availableLaneOpportunities == 2 * WARP_SIZE
+        && stats.simulatedCycles == 2
+        && stats.sharedLoadInstructions == 0
+        && stats.sharedStoreInstructions == 0
+        && stats.sharedMemoryBankAccesses == 0
+        && stats.sharedMemoryBankRequests == 0
+        && stats.sharedMemoryBankConflicts == 0
+        && stats.sharedMemoryBankConflictRequests == 0
+        && stats.sharedMemoryBankConflictRatePercent() == 0.0;
+}
+
+bool sharedPartialWarpExcludesInactiveLanes()
+{
+    const LaunchGeometry geometry({1, 1, 1}, {65, 1, 1});
+    SharedMemory shared(512);
+    PerformanceStats stats;
+    BlockExecutionState block(parse("LDS r0, [r1], 4\nEXIT"), geometry, 0, 512,
+                              nullptr, &stats);
+    for (std::size_t warp = 0; warp < block.warpCount(); ++warp)
+        for (std::size_t lane = 0; lane < WARP_SIZE; ++lane)
+            block.warpState(warp).lanes()[lane].general_purpose_registers[1] =
+                static_cast<std::uint32_t>((warp * WARP_SIZE + lane) * 4);
+    block.run();
+    return stats.sharedLoadInstructions == 3
+        && stats.sharedMemoryBankAccesses == 65
+        && stats.sharedMemoryBankRequests == 65
+        && stats.sharedMemoryBankConflicts == 0
+        && stats.sharedMemoryBankConflictRequests == 0;
+}
+
+bool sharedMultiWarpAggregation()
+{
+    const LaunchGeometry geometry({1, 1, 1}, {64, 1, 1});
+    PerformanceStats stats;
+    BlockExecutionState block(parse("LDS r0, [r1], 4\nEXIT"), geometry, 0, 4096,
+                              nullptr, &stats);
+    for (std::size_t lane = 0; lane < WARP_SIZE; ++lane)
+    {
+        block.warpState(0).lanes()[lane].general_purpose_registers[1] =
+            static_cast<std::uint32_t>(lane * 4);
+        block.warpState(1).lanes()[lane].general_purpose_registers[1] =
+            static_cast<std::uint32_t>(lane * 128);
+    }
+    block.run();
+    return stats.sharedLoadInstructions == 2
+        && stats.sharedMemoryBankAccesses == 33
+        && stats.sharedMemoryBankRequests == 64
+        && stats.sharedMemoryBankConflicts == 1
+        && stats.sharedMemoryBankConflictRequests == 31;
+}
+
+bool sharedGridAggregation()
+{
+    const LaunchGeometry geometry({2, 1, 1}, {32, 1, 1});
+    PerformanceStats stats;
+    GridExecutionState grid(parse(
+        "LDS r0, [r1], 4\n"
+        "STS [r1], r0, 4\n"
+        "EXIT"), geometry, 256, nullptr, &stats);
+    for (std::size_t blockId = 0; blockId < grid.blockCount(); ++blockId)
+        for (auto& lane : grid.blockState(blockId).warpState(0).lanes())
+            lane.general_purpose_registers[1] = 0;
+    grid.run();
+    return stats.sharedLoadInstructions == 2
+        && stats.sharedStoreInstructions == 2
+        && stats.sharedMemoryBankAccesses == 4
+        && stats.sharedMemoryBankRequests == 4
+        && stats.sharedMemoryBankConflicts == 0
+        && stats.sharedMemoryBankConflictRequests == 0;
+}
+
+bool sharedLdsAddressFailureDoesNotCommitStatistics()
+{
+    const LaunchGeometry geometry({1, 1, 1}, {32, 1, 1});
+    SharedMemory shared(16);
+    PerformanceStats stats;
+    ExecutionState state(parse("LDS r0, [r1-1], 4\nEXIT"),
+                         WarpLaunchContext(geometry, 0, 0), nullptr, &shared, nullptr, &stats);
+    for (auto& lane : state.lanes())
+    {
+        lane.general_purpose_registers[1] = 0;
+        lane.general_purpose_registers[0] = 0xabcdef01u;
+    }
+    try
+    {
+        state.step();
+        return false;
+    }
+    catch (const std::exception&)
+    {
+        return stats.instructionsExecuted == 1 && stats.simulatedCycles == 1
+            && stats.sharedLoadInstructions == 0
+            && stats.sharedMemoryBankRequests == 0
+            && state.lanes()[0].general_purpose_registers[0] == 0xabcdef01u;
+    }
+}
+
+bool sharedLdsRangeFailureDoesNotCommitStatistics()
+{
+    const LaunchGeometry geometry({1, 1, 1}, {32, 1, 1});
+    SharedMemory shared(16);
+    PerformanceStats stats;
+    ExecutionState state(parse("LDS r0, [r1], 4\nEXIT"),
+                         WarpLaunchContext(geometry, 0, 0), nullptr, &shared, nullptr, &stats);
+    for (auto& lane : state.lanes())
+    {
+        lane.general_purpose_registers[1] = 0;
+        lane.general_purpose_registers[0] = 0xabcdef01u;
+    }
+    state.lanes()[1].general_purpose_registers[1] = 15;
+    try
+    {
+        state.step();
+        return false;
+    }
+    catch (const std::out_of_range&)
+    {
+        return stats.sharedLoadInstructions == 0
+            && stats.sharedMemoryBankRequests == 0
+            && state.lanes()[0].general_purpose_registers[0] == 0xabcdef01u;
+    }
+}
+
+bool sharedStsAddressFailureDoesNotCommitStatistics()
+{
+    const LaunchGeometry geometry({1, 1, 1}, {32, 1, 1});
+    SharedMemory shared(16);
+    PerformanceStats stats;
+    ExecutionState state(parse("STS [r1-1], r2, 4\nEXIT"),
+                         WarpLaunchContext(geometry, 0, 0), nullptr, &shared, nullptr, &stats);
+    for (auto& lane : state.lanes())
+    {
+        lane.general_purpose_registers[1] = 0;
+        lane.general_purpose_registers[2] = 0x12345678u;
+    }
+    try
+    {
+        state.step();
+        return false;
+    }
+    catch (const std::exception&)
+    {
+        return stats.instructionsExecuted == 1 && stats.simulatedCycles == 1
+            && stats.sharedStoreInstructions == 0
+            && stats.sharedMemoryBankRequests == 0;
+    }
+}
+
+bool sharedStsBatchFailureRetainsStatistics()
+{
+    const LaunchGeometry geometry({1, 1, 1}, {32, 1, 1});
+    SharedMemory shared(16);
+    for (SharedAddress address = 0; address < shared.capacity(); ++address)
+        shared.store(address, 0x5a, 1);
+    PerformanceStats stats;
+    ExecutionState state(parse("STS [r1], r2, 4\nEXIT"),
+                         WarpLaunchContext(geometry, 0, 0), nullptr, &shared, nullptr, &stats);
+    for (auto& lane : state.lanes())
+    {
+        lane.general_purpose_registers[1] = 0;
+        lane.general_purpose_registers[2] = 0x12345678u;
+    }
+    state.lanes().back().general_purpose_registers[1] = 15;
+    try
+    {
+        state.step();
+        return false;
+    }
+    catch (const std::out_of_range&)
+    {
+        for (SharedAddress address = 0; address < shared.capacity(); ++address)
+            if (shared.load(address, 1) != 0x5a) return false;
+        return stats.instructionsExecuted == 1 && stats.simulatedCycles == 1
+            && stats.sharedStoreInstructions == 1
+            && stats.sharedMemoryBankAccesses == 2
+            && stats.sharedMemoryBankRequests == 2
+            && stats.sharedMemoryBankConflicts == 0
+            && stats.sharedMemoryBankConflictRequests == 0;
+    }
 }
 
 int main()
@@ -536,15 +866,29 @@ int main()
     if (!storeBatchFailureRetainsGlobalStatistics()) return 10;
     if (!loadFailurePrecedesLaterAddressFailure()) return 11;
     if (!zeroParticipationSkipsGlobalMemoryStatistics()) return 12;
-    if (!counterUpdatesAndUtilization()) return 13;
-    if (!opcodeLatencyMapping()) return 14;
-    if (!everyOpcodeHasItsDeclaredCategory()) return 15;
-    if (!validationFailureDoesNotIssue()) return 16;
-    if (!postIssueRuntimeFailureIsCounted()) return 17;
-    if (!executionStateCountsPredicationAndCategories()) return 18;
-    if (!partialWarpUsesFixedLatency()) return 19;
-    if (!barrierWaitingDoesNotAddCycles()) return 20;
-    if (!zeroInstructionGridHasZeroCycles()) return 21;
-    if (!gridAggregatesIntoCallerOwnedStats()) return 22;
+    if (!sharedConflictFreeAccesses()) return 13;
+    if (!sharedDistinctWordsConflictInOneBank()) return 14;
+    if (!sharedBroadcastIsNotAConflict()) return 15;
+    if (!sharedDuplicateAndDistinctWordsAreSeparated()) return 16;
+    if (!sharedStoreConflictAccounting()) return 17;
+    if (!sharedUnalignedAccessUsesStartingBankWord()) return 18;
+    if (!zeroParticipationSkipsSharedMemoryStatistics()) return 19;
+    if (!sharedPartialWarpExcludesInactiveLanes()) return 20;
+    if (!sharedMultiWarpAggregation()) return 21;
+    if (!sharedGridAggregation()) return 22;
+    if (!sharedLdsAddressFailureDoesNotCommitStatistics()) return 23;
+    if (!sharedLdsRangeFailureDoesNotCommitStatistics()) return 24;
+    if (!sharedStsAddressFailureDoesNotCommitStatistics()) return 25;
+    if (!sharedStsBatchFailureRetainsStatistics()) return 26;
+    if (!counterUpdatesAndUtilization()) return 27;
+    if (!opcodeLatencyMapping()) return 28;
+    if (!everyOpcodeHasItsDeclaredCategory()) return 29;
+    if (!validationFailureDoesNotIssue()) return 30;
+    if (!postIssueRuntimeFailureIsCounted()) return 31;
+    if (!executionStateCountsPredicationAndCategories()) return 32;
+    if (!partialWarpUsesFixedLatency()) return 33;
+    if (!barrierWaitingDoesNotAddCycles()) return 34;
+    if (!zeroInstructionGridHasZeroCycles()) return 35;
+    if (!gridAggregatesIntoCallerOwnedStats()) return 36;
     return 0;
 }

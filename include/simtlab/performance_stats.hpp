@@ -130,6 +130,13 @@ struct PerformanceStats
     Counter globalMemoryDistinctRequestedBytes = 0;
     Counter globalMemoryIdealSegmentTransactions = 0;
 
+    Counter sharedLoadInstructions = 0;
+    Counter sharedStoreInstructions = 0;
+    Counter sharedMemoryBankAccesses = 0;
+    Counter sharedMemoryBankRequests = 0;
+    Counter sharedMemoryBankConflicts = 0;
+    Counter sharedMemoryBankConflictRequests = 0;
+
     void recordInstruction(PerformanceInstructionCategory category,
                            std::uint32_t participatingLanes) noexcept
     {
@@ -160,6 +167,13 @@ struct PerformanceStats
         if (globalMemorySegmentTransactions == 0) return 0.0;
         return static_cast<double>(globalMemoryIdealSegmentTransactions) * 100.0
             / static_cast<double>(globalMemorySegmentTransactions);
+    }
+
+    double sharedMemoryBankConflictRatePercent() const noexcept
+    {
+        if (sharedMemoryBankRequests == 0) return 0.0;
+        return static_cast<double>(sharedMemoryBankConflictRequests) * 100.0
+            / static_cast<double>(sharedMemoryBankRequests);
     }
 };
 

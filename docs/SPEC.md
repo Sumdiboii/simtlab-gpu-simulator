@@ -128,9 +128,18 @@ Global memory uses a fixed 128-byte segment model. Each participating lane contr
 
 These are simulator-derived statistics, not claims about hardware transactions. Statistics are committed once per issued warp memory instruction after all participating-lane address calculations succeed. Pre-issue validation failures produce no generic or global-memory statistics. An address-calculation failure after issue preserves generic instruction, lane, and cycle statistics but does not partially update global-memory-specific counters. A later global-memory load or batch-store failure retains the already-committed global-memory statistics and preserves the existing memory-operation semantics. Predicated-off and inactive partial-warp lanes contribute no memory requests.
 
-The remaining Phase 3.5–3.6 work is planned:
+**Phase 3.5 — Shared-Memory Bank-Conflict Statistics:** implemented as simplified simulator accounting for issued `LDS` and `STS` warp instructions. Shared memory is modeled as 32 logical banks with 4-byte bank words; the bank index is `(address / 4) % 32` and the bank-word identity is `address / 4`. These constants are simulator conventions, not hardware specifications or timing guarantees.
 
-- Phase 3.5: shared-memory accesses, bank conflicts, and conflict-rate statistics.
+Each scalar lane request is classified using only its starting byte address. An unaligned access is not split across bank words for statistics, even when its execution width crosses a 4-byte boundary. Requests are grouped by bank, and identical bank-word identities within a bank are deduplicated as one request. Same-bank-word broadcasts are not conflicts. A bank conflicts only when it receives multiple distinct bank-word identities.
+
+The counters are caller-owned and aggregate across issued instructions, warps, blocks, and grids. `sharedLoadInstructions` and `sharedStoreInstructions` count participating warp-level `LDS` and `STS` instructions. `sharedMemoryBankAccesses` counts distinct bank IDs per instruction. `sharedMemoryBankRequests` counts distinct bank-word requests per instruction. `sharedMemoryBankConflicts` counts banks with multiple distinct bank-word requests. `sharedMemoryBankConflictRequests` sums the extra requests beyond the first in each conflicting bank. The conflict rate is `sharedMemoryBankConflictRequests / sharedMemoryBankRequests * 100`. When bank requests are zero, it is `0.0%`.
+
+Only participating lanes contribute. Predicated-off lanes and inactive lanes in partial warps are excluded. Generic instruction, lane, available-lane, and cycle counters are recorded at the established issue point. Zero-participation shared-memory instructions update only those generic counters and do not require shared-memory binding. LDS statistics are committed only after all effective addresses and shared-memory ranges validate; STS statistics are committed after all effective addresses validate and before the existing atomic `storeBatch()` operation. Address or range failures do not partially update Phase 3.5 counters, while later load or batch-store failures retain already-committed statistics. Shared-memory execution semantics are otherwise unchanged.
+
+This is simplified simulator-derived bank accounting, not real GPU timing or a hardware transaction guarantee.
+
+The remaining Phase 3.6 work is planned:
+
 - Phase 3.6: divergence statistics and derived execution-statistics reporting.
 
 #### Phase 4 — Simplified SM and Occupancy — planned

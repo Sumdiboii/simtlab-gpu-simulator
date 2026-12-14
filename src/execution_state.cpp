@@ -478,6 +478,54 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
         }
     };
 
+    const auto commitSharedMemoryStatistics = [&](bool isLoad,
+                                                   const std::array<SharedAddress, WARP_SIZE>& addresses)
+    {
+        std::array<std::array<std::uint64_t, WARP_SIZE>, 32> bankWords{};
+        std::array<std::size_t, 32> bankWordCounts{};
+        std::size_t bankAccesses = 0;
+        std::size_t bankRequests = 0;
+        std::size_t bankConflicts = 0;
+        std::size_t conflictRequests = 0;
+
+        for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
+        {
+            const std::uint32_t laneBit = std::uint32_t{1} << laneIndex;
+            if ((participatingMask & laneBit) == 0) continue;
+
+            const auto bankWord = addresses[laneIndex] / 4;
+            const auto bank = static_cast<std::size_t>(bankWord % 32);
+            bool alreadyPresent = false;
+            for (std::size_t index = 0; index < bankWordCounts[bank]; ++index)
+                if (bankWords[bank][index] == bankWord) alreadyPresent = true;
+            if (!alreadyPresent)
+            {
+                if (bankWordCounts[bank] == 0) ++bankAccesses;
+                bankWords[bank][bankWordCounts[bank]++] = bankWord;
+                ++bankRequests;
+            }
+        }
+
+        for (const auto count : bankWordCounts)
+        {
+            if (count > 1)
+            {
+                ++bankConflicts;
+                conflictRequests += count - 1;
+            }
+        }
+
+        if (performance_stats_ != nullptr)
+        {
+            if (isLoad) ++performance_stats_->sharedLoadInstructions;
+            else ++performance_stats_->sharedStoreInstructions;
+            performance_stats_->sharedMemoryBankAccesses += bankAccesses;
+            performance_stats_->sharedMemoryBankRequests += bankRequests;
+            performance_stats_->sharedMemoryBankConflicts += bankConflicts;
+            performance_stats_->sharedMemoryBankConflictRequests += conflictRequests;
+        }
+    };
+
     if (isSreg)
     {
         if (pc_ + 1 == program_.instructions.size() && warp_.active_mask_ != 0)
@@ -706,6 +754,8 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
             shared_memory_->validateRange(addresses[laneIndex], memoryWidth);
         }
 
+        if (participatingMask != 0) commitSharedMemoryStatistics(true, addresses);
+
         for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
         {
             const std::uint32_t laneBit = std::uint32_t{1} << laneIndex;
@@ -733,16 +783,20 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
 
         std::vector<SharedStore> stores;
         stores.reserve(WARP_SIZE);
+        std::array<SharedAddress, WARP_SIZE> addresses{};
         for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
         {
             const std::uint32_t laneBit = std::uint32_t{1} << laneIndex;
             if ((participatingMask & laneBit) == 0) continue;
             const auto& lane = warp_.lanes[laneIndex];
+            addresses[laneIndex] = checkedEffectiveAddress(*memoryOperand, lane);
             stores.push_back({
-                checkedEffectiveAddress(*memoryOperand, lane),
+                addresses[laneIndex],
                 lane.general_purpose_registers[storeSource],
                 memoryWidth});
         }
+
+        if (participatingMask != 0) commitSharedMemoryStatistics(false, addresses);
 
         if (!stores.empty()) shared_memory_->storeBatch(stores);
         advanceProgramCounterUnchecked();
