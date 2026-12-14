@@ -123,6 +123,13 @@ struct PerformanceStats
     Counter synchronizationInstructions = 0;
     Counter specialRegisterInstructions = 0;
 
+    Counter globalLoadInstructions = 0;
+    Counter globalStoreInstructions = 0;
+    Counter globalMemoryBytesRequested = 0;
+    Counter globalMemorySegmentTransactions = 0;
+    Counter globalMemoryDistinctRequestedBytes = 0;
+    Counter globalMemoryIdealSegmentTransactions = 0;
+
     void recordInstruction(PerformanceInstructionCategory category,
                            std::uint32_t participatingLanes) noexcept
     {
@@ -146,6 +153,13 @@ struct PerformanceStats
         if (availableLaneOpportunities == 0) return 0.0;
         return static_cast<double>(laneExecutions) * 100.0
             / static_cast<double>(availableLaneOpportunities);
+    }
+
+    double globalMemoryCoalescingEfficiencyPercent() const noexcept
+    {
+        if (globalMemorySegmentTransactions == 0) return 0.0;
+        return static_cast<double>(globalMemoryIdealSegmentTransactions) * 100.0
+            / static_cast<double>(globalMemorySegmentTransactions);
     }
 };
 

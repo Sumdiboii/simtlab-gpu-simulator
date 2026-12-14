@@ -1,10 +1,13 @@
 #include <simtlab/performance_stats.hpp>
 #include <simtlab/isa/grid_execution.hpp>
 #include <simtlab/isa/parser.hpp>
+#include <simtlab/memory/global_memory.hpp>
 
 #include <cmath>
 #include <cstdint>
+#include <exception>
 #include <array>
+#include <string>
 #include <type_traits>
 #include <utility>
 
@@ -26,7 +29,113 @@ bool defaultInitialization()
         && stats.controlFlowInstructions == 0
         && stats.synchronizationInstructions == 0
         && stats.specialRegisterInstructions == 0
+        && stats.globalLoadInstructions == 0
+        && stats.globalStoreInstructions == 0
+        && stats.globalMemoryBytesRequested == 0
+        && stats.globalMemorySegmentTransactions == 0
+        && stats.globalMemoryDistinctRequestedBytes == 0
+        && stats.globalMemoryIdealSegmentTransactions == 0
+        && stats.globalMemoryCoalescingEfficiencyPercent() == 0.0
         && stats.warpActiveLaneUtilizationPercent() == 0.0;
+}
+
+bool globalMemoryRequestCounters()
+{
+    const LaunchGeometry geometry({1, 1, 1}, {32, 1, 1});
+    GlobalMemory memory;
+    const auto allocation = memory.allocate(512);
+    PerformanceStats stats;
+    ExecutionState state(parse(
+        "LDG r0, [r1], 1\n"
+        "LDG r2, [r1], 2\n"
+        "LDG r3, [r1], 4\n"
+        "EXIT"),
+        WarpLaunchContext(geometry, 0, 0), &memory, nullptr, nullptr, &stats);
+    for (auto& lane : state.lanes())
+        lane.general_purpose_registers[1] = allocation.base;
+
+    state.step();
+    state.step();
+    state.step();
+    return stats.globalLoadInstructions == 3
+        && stats.globalStoreInstructions == 0
+        && stats.globalMemoryBytesRequested == 32 * (1 + 2 + 4)
+        && stats.globalMemorySegmentTransactions == 3
+        && stats.globalMemoryDistinctRequestedBytes == 1 + 2 + 4
+        && stats.globalMemoryIdealSegmentTransactions == 3;
+}
+
+bool globalMemorySegmentUnionsAndEfficiency()
+{
+    const LaunchGeometry geometry({1, 1, 1}, {32, 1, 1});
+
+    GlobalMemory packedMemory;
+    const auto packedAllocation = packedMemory.allocate(256);
+    PerformanceStats packedStats;
+    ExecutionState packed(parse("LDG r0, [r1], 4\nEXIT"),
+                          WarpLaunchContext(geometry, 0, 0), &packedMemory, nullptr, nullptr,
+                          &packedStats);
+    for (std::size_t lane = 0; lane < WARP_SIZE; ++lane)
+        packed.lanes()[lane].general_purpose_registers[1] =
+            packedAllocation.base + static_cast<GlobalAddress>(lane * 4);
+    packed.step();
+    if (packedStats.globalMemoryBytesRequested != 128
+        || packedStats.globalMemoryDistinctRequestedBytes != 128
+        || packedStats.globalMemorySegmentTransactions != 1
+        || packedStats.globalMemoryIdealSegmentTransactions != 1
+        || packedStats.globalMemoryCoalescingEfficiencyPercent() != 100.0)
+        return false;
+
+    GlobalMemory inefficientMemory;
+    const auto inefficientAllocation = inefficientMemory.allocate(32 * 128 + 4);
+    PerformanceStats inefficientStats;
+    ExecutionState inefficient(parse("LDG r0, [r1], 4\nEXIT"),
+                               WarpLaunchContext(geometry, 0, 0), &inefficientMemory,
+                               nullptr, nullptr, &inefficientStats);
+    for (std::size_t lane = 0; lane < WARP_SIZE; ++lane)
+        inefficient.lanes()[lane].general_purpose_registers[1] =
+            inefficientAllocation.base + static_cast<GlobalAddress>(lane * 128);
+    inefficient.step();
+    if (inefficientStats.globalMemorySegmentTransactions != WARP_SIZE
+        || inefficientStats.globalMemoryIdealSegmentTransactions != 1
+        || !(inefficientStats.globalMemoryCoalescingEfficiencyPercent() < 100.0))
+        return false;
+
+    GlobalMemory crossingMemory;
+    const auto crossingAllocation = crossingMemory.allocate(256);
+    PerformanceStats crossingStats;
+    ExecutionState crossing(parse("LDG r0, [r1], 4\nEXIT"),
+                            WarpLaunchContext(geometry, 0, 0), &crossingMemory, nullptr,
+                            nullptr, &crossingStats);
+    for (auto& lane : crossing.lanes())
+        lane.general_purpose_registers[1] = crossingAllocation.base + 127;
+    crossing.step();
+    return crossingStats.globalMemoryBytesRequested == 128
+        && crossingStats.globalMemoryDistinctRequestedBytes == 4
+        && crossingStats.globalMemorySegmentTransactions == 2
+        && crossingStats.globalMemoryIdealSegmentTransactions == 1;
+}
+
+bool duplicateOverlappingAndPredicatedRequests()
+{
+    const LaunchGeometry geometry({1, 1, 1}, {32, 1, 1});
+    GlobalMemory memory;
+    const auto allocation = memory.allocate(256);
+    PerformanceStats stats;
+    ExecutionState state(parse("@p0 LDG r0, [r1], 4\nEXIT"),
+                         WarpLaunchContext(geometry, 0, 0), &memory, nullptr, nullptr, &stats);
+    for (std::size_t lane = 0; lane < WARP_SIZE; ++lane)
+    {
+        state.lanes()[lane].general_purpose_registers[1] =
+            allocation.base + static_cast<GlobalAddress>(lane < 2 ? lane * 2 : 0);
+        state.lanes()[lane].predicate_registers[0] = lane < 2;
+    }
+    state.step();
+    return stats.globalMemoryBytesRequested == 8
+        && stats.globalMemoryDistinctRequestedBytes == 6
+        && stats.globalMemorySegmentTransactions == 1
+        && stats.globalMemoryIdealSegmentTransactions == 1
+        && stats.globalMemoryCoalescingEfficiencyPercent() == 100.0;
 }
 
 bool opcodeLatencyMapping()
@@ -210,18 +319,232 @@ bool zeroInstructionGridHasZeroCycles()
     return stats.instructionsExecuted == 0 && stats.simulatedCycles == 0;
 }
 
+bool partialWarpExcludesInactiveMemoryLanes()
+{
+    const LaunchGeometry geometry({1, 1, 1}, {65, 1, 1});
+    GlobalMemory memory;
+    const auto allocation = memory.allocate(65 * 4);
+    PerformanceStats stats;
+    BlockExecutionState block(
+        parse("LDG r0, [r1], 4\nEXIT"), geometry, 0, 0, &memory, &stats);
+    for (std::size_t warp = 0; warp < block.warpCount(); ++warp)
+        for (std::size_t lane = 0; lane < WARP_SIZE; ++lane)
+            block.warpState(warp).lanes()[lane].general_purpose_registers[1] =
+                allocation.base + static_cast<GlobalAddress>((warp * WARP_SIZE + lane) * 4);
+    block.run();
+    return stats.globalLoadInstructions == 3
+        && stats.globalMemoryBytesRequested == 65 * 4
+        && stats.globalMemoryDistinctRequestedBytes == 65 * 4
+        && stats.globalMemorySegmentTransactions == 3
+        && stats.globalMemoryIdealSegmentTransactions == 3;
+}
+
+bool gridAggregatesGlobalLoadAndStoreStatistics()
+{
+    const LaunchGeometry geometry({2, 1, 1}, {32, 1, 1});
+    GlobalMemory memory;
+    const auto allocation = memory.allocate(256);
+    PerformanceStats stats;
+    GridExecutionState grid(parse(
+        "LDG r0, [r1], 4\n"
+        "STG [r1], r0, 4\n"
+        "EXIT"),
+        geometry, 0, &memory, &stats);
+    for (std::size_t blockId = 0; blockId < grid.blockCount(); ++blockId)
+        for (std::size_t lane = 0; lane < WARP_SIZE; ++lane)
+            grid.blockState(blockId).warpState(0).lanes()[lane].general_purpose_registers[1] =
+                allocation.base + static_cast<GlobalAddress>(blockId * 128 + lane * 4);
+    grid.run();
+    return stats.globalLoadInstructions == 2 && stats.globalStoreInstructions == 2
+        && stats.globalMemoryBytesRequested == 2 * 2 * 128
+        && stats.globalMemoryDistinctRequestedBytes == 2 * 2 * 128
+        && stats.globalMemorySegmentTransactions == 4
+        && stats.globalMemoryIdealSegmentTransactions == 4
+        && stats.globalMemoryCoalescingEfficiencyPercent() == 100.0;
+}
+
+bool addressFailureDoesNotPartiallyUpdateGlobalStatistics()
+{
+    const LaunchGeometry geometry({1, 1, 1}, {32, 1, 1});
+    GlobalMemory memory;
+    PerformanceStats stats;
+    ExecutionState state(parse("LDG r0, [r1-1], 4\nEXIT"),
+                         WarpLaunchContext(geometry, 0, 0), &memory, nullptr, nullptr, &stats);
+    for (auto& lane : state.lanes()) lane.general_purpose_registers[1] = 0;
+    try
+    {
+        state.step();
+    }
+    catch (const std::exception&)
+    {
+        return stats.instructionsExecuted == 1 && stats.simulatedCycles == 1
+            && stats.globalLoadInstructions == 0
+            && stats.globalMemoryBytesRequested == 0
+            && stats.globalMemorySegmentTransactions == 0;
+    }
+    return false;
+}
+
+bool memoryFailureRetainsGlobalStatistics()
+{
+    const LaunchGeometry geometry({1, 1, 1}, {32, 1, 1});
+    GlobalMemory memory;
+    PerformanceStats stats;
+    ExecutionState state(parse("LDG r0, [r1], 4\nEXIT"),
+                         WarpLaunchContext(geometry, 0, 0), &memory, nullptr, nullptr, &stats);
+    for (auto& lane : state.lanes()) lane.general_purpose_registers[1] = 0;
+    try
+    {
+        state.step();
+    }
+    catch (const std::exception&)
+    {
+        return stats.instructionsExecuted == 1 && stats.simulatedCycles == 1
+            && stats.globalLoadInstructions == 1
+            && stats.globalMemoryBytesRequested == 32 * 4
+            && stats.globalMemoryDistinctRequestedBytes == 4
+            && stats.globalMemorySegmentTransactions == 1
+            && stats.globalMemoryIdealSegmentTransactions == 1;
+    }
+    return false;
+}
+
+bool singleParticipatingLaneFourByteLoad()
+{
+    const LaunchGeometry geometry({1, 1, 1}, {32, 1, 1});
+    GlobalMemory memory;
+    const auto allocation = memory.allocate(16);
+    PerformanceStats stats;
+    ExecutionState state(parse("@p0 LDG r0, [r1], 4\nEXIT"),
+                         WarpLaunchContext(geometry, 0, 0), &memory, nullptr, nullptr, &stats);
+    for (std::size_t lane = 0; lane < WARP_SIZE; ++lane)
+    {
+        state.lanes()[lane].predicate_registers[0] = lane == 0;
+        state.lanes()[lane].general_purpose_registers[1] = allocation.base;
+    }
+    state.step();
+    return stats.globalLoadInstructions == 1
+        && stats.globalMemoryBytesRequested == 4
+        && stats.globalMemoryDistinctRequestedBytes == 4
+        && stats.globalMemorySegmentTransactions == 1
+        && stats.globalMemoryIdealSegmentTransactions == 1
+        && stats.globalMemoryCoalescingEfficiencyPercent() == 100.0;
+}
+
+bool storeBatchFailureRetainsGlobalStatistics()
+{
+    const LaunchGeometry geometry({1, 1, 1}, {32, 1, 1});
+    GlobalMemory memory;
+    const auto allocation = memory.allocate(16);
+    PerformanceStats stats;
+    ExecutionState state(parse("STG [r1], r2, 4\nEXIT"),
+                         WarpLaunchContext(geometry, 0, 0), &memory, nullptr, nullptr, &stats);
+    for (auto& lane : state.lanes())
+    {
+        lane.general_purpose_registers[1] = allocation.base;
+        lane.general_purpose_registers[2] = 0x12345678u;
+    }
+    state.lanes().back().general_purpose_registers[1] = allocation.base + 15;
+
+    try
+    {
+        state.step();
+        return false;
+    }
+    catch (const std::out_of_range& error)
+    {
+        if (std::string(error.what()).find("outside allocation") == std::string::npos)
+            return false;
+    }
+    return stats.instructionsExecuted == 1
+        && stats.laneExecutions == WARP_SIZE
+        && stats.simulatedCycles == 1
+        && stats.globalStoreInstructions == 1
+        && stats.globalMemoryBytesRequested == WARP_SIZE * 4
+        && stats.globalMemoryDistinctRequestedBytes == 8
+        && stats.globalMemorySegmentTransactions == 1
+        && stats.globalMemoryIdealSegmentTransactions == 1;
+}
+
+bool loadFailurePrecedesLaterAddressFailure()
+{
+    const LaunchGeometry geometry({1, 1, 1}, {32, 1, 1});
+    GlobalMemory memory;
+    PerformanceStats stats;
+    ExecutionState state(parse("@p0 LDG r0, [r1-1], 4\nEXIT"),
+                         WarpLaunchContext(geometry, 0, 0), &memory, nullptr, nullptr, &stats);
+    for (std::size_t lane = 0; lane < WARP_SIZE; ++lane)
+    {
+        state.lanes()[lane].predicate_registers[0] = lane < 2;
+        state.lanes()[lane].general_purpose_registers[1] = lane == 0 ? 1 : 0;
+    }
+
+    try
+    {
+        state.step();
+        return false;
+    }
+    catch (const std::out_of_range& error)
+    {
+        if (std::string(error.what()).find("does not belong to an allocation")
+            == std::string::npos)
+            return false;
+    }
+    return stats.instructionsExecuted == 1 && stats.laneExecutions == 2
+        && stats.simulatedCycles == 1 && stats.globalLoadInstructions == 0
+        && stats.globalMemoryBytesRequested == 0
+        && stats.globalMemoryDistinctRequestedBytes == 0
+        && stats.globalMemorySegmentTransactions == 0
+        && stats.globalMemoryIdealSegmentTransactions == 0;
+}
+
+bool zeroParticipationSkipsGlobalMemoryStatistics()
+{
+    const LaunchGeometry geometry({1, 1, 1}, {32, 1, 1});
+    PerformanceStats stats;
+    ExecutionState state(parse(
+        "@p0 LDG r0, [r1], 4\n"
+        "@p0 STG [r1], r2, 4\n"
+        "EXIT"), geometry, 0, 0, &stats);
+    for (auto& lane : state.lanes()) lane.predicate_registers[0] = false;
+
+    state.step();
+    state.step();
+    return stats.instructionsExecuted == 2
+        && stats.laneExecutions == 0
+        && stats.availableLaneOpportunities == 2 * WARP_SIZE
+        && stats.simulatedCycles == 2
+        && stats.globalLoadInstructions == 0
+        && stats.globalStoreInstructions == 0
+        && stats.globalMemoryBytesRequested == 0
+        && stats.globalMemoryDistinctRequestedBytes == 0
+        && stats.globalMemorySegmentTransactions == 0
+        && stats.globalMemoryIdealSegmentTransactions == 0;
+}
+
 int main()
 {
     if (!defaultInitialization()) return 1;
-    if (!counterUpdatesAndUtilization()) return 2;
-    if (!opcodeLatencyMapping()) return 3;
-    if (!everyOpcodeHasItsDeclaredCategory()) return 4;
-    if (!validationFailureDoesNotIssue()) return 5;
-    if (!postIssueRuntimeFailureIsCounted()) return 6;
-    if (!executionStateCountsPredicationAndCategories()) return 7;
-    if (!partialWarpUsesFixedLatency()) return 8;
-    if (!barrierWaitingDoesNotAddCycles()) return 9;
-    if (!zeroInstructionGridHasZeroCycles()) return 10;
-    if (!gridAggregatesIntoCallerOwnedStats()) return 11;
+    if (!globalMemoryRequestCounters()) return 2;
+    if (!globalMemorySegmentUnionsAndEfficiency()) return 3;
+    if (!duplicateOverlappingAndPredicatedRequests()) return 4;
+    if (!partialWarpExcludesInactiveMemoryLanes()) return 5;
+    if (!gridAggregatesGlobalLoadAndStoreStatistics()) return 6;
+    if (!addressFailureDoesNotPartiallyUpdateGlobalStatistics()) return 7;
+    if (!memoryFailureRetainsGlobalStatistics()) return 8;
+    if (!singleParticipatingLaneFourByteLoad()) return 9;
+    if (!storeBatchFailureRetainsGlobalStatistics()) return 10;
+    if (!loadFailurePrecedesLaterAddressFailure()) return 11;
+    if (!zeroParticipationSkipsGlobalMemoryStatistics()) return 12;
+    if (!counterUpdatesAndUtilization()) return 13;
+    if (!opcodeLatencyMapping()) return 14;
+    if (!everyOpcodeHasItsDeclaredCategory()) return 15;
+    if (!validationFailureDoesNotIssue()) return 16;
+    if (!postIssueRuntimeFailureIsCounted()) return 17;
+    if (!executionStateCountsPredicationAndCategories()) return 18;
+    if (!partialWarpUsesFixedLatency()) return 19;
+    if (!barrierWaitingDoesNotAddCycles()) return 20;
+    if (!zeroInstructionGridHasZeroCycles()) return 21;
+    if (!gridAggregatesIntoCallerOwnedStats()) return 22;
     return 0;
 }
