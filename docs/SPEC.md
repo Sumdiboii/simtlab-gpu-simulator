@@ -112,7 +112,11 @@ The simplified divergence behavior and its unsupported nested-control-flow bound
 - Grid blocks execute serially in ascending x-fastest linearized block-ID order.
 - There is no inter-block barrier, host multithreading, scheduler, timing, or occupancy model.
 
-#### Phase 3 — Performance Counters and Timing — planned
+#### Phase 3 — Performance Counters and Timing — in progress
+
+- **Phase 3.1 — Performance Statistics Foundation:** a standalone, default-empty `PerformanceStats` value type is implemented. It is caller-owned and is not connected to architectural execution state or execution paths.
+
+The remaining Phase 3.2–3.6 work is planned:
 
 Collect instruction and lane execution counts, warp active-lane utilization, global-memory instructions/bytes/transactions and coalescing efficiency, shared-memory accesses and bank conflicts/conflict rate, divergence statistics, simplified simulated cycles, and derived execution statistics.
 
