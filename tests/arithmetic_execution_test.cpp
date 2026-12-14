@@ -4,6 +4,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <iostream>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -85,7 +86,11 @@ bool floatingInstruction(std::string_view source, Opcode opcode, int operation)
         const float result = operation == 0 ? static_cast<float>(a + b)
             : operation == 1 ? static_cast<float>(a * b) : std::fma(a, b, c);
         expected[i] = std::bit_cast<std::uint32_t>(result);
-        if (operation == 2 && i == 0 && result == separateResult) return false;
+        if (operation == 2 && i == 0 && result == separateResult)
+        {
+            std::cerr << "FMA result matched separately rounded multiply/add\n";
+            return false;
+        }
     }
     const auto oldSource1 = state.lanes()[0].general_purpose_registers[1];
     state.step();
@@ -171,13 +176,6 @@ int main()
     for (std::size_t i = 0; i < WARP_SIZE; ++i)
         if (aliasSource2.lanes()[i].general_purpose_registers[2]
             != (3u + static_cast<std::uint32_t>(i)) * (5u + static_cast<std::uint32_t>(i))) return 1;
-
-    ExecutionState unsupported(parse("LDG r0, [r1], 4"));
-    unsupported.lanes()[0].general_purpose_registers[0] = 9;
-    try { unsupported.step(); return 1; }
-    catch (const std::runtime_error&) {}
-    if (unsupported.pc() != 0 || unsupported.terminated()
-        || unsupported.lanes()[0].general_purpose_registers[0] != 9) return 1;
 
     Program invalidRegisterProgram;
     invalidRegisterProgram.instructions.push_back(

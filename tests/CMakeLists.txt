@@ -56,6 +56,9 @@ set_target_properties(simtlab_parser_test PROPERTIES CXX_EXTENSIONS OFF)
 add_test(NAME simtlab_parser_test COMMAND simtlab_parser_test)
 
 add_executable(simtlab_execution_state_test execution_state_test.cpp ${PROJECT_SOURCE_DIR}/src/execution_state.cpp
+    ${PROJECT_SOURCE_DIR}/src/block_synchronization.cpp
+    ${PROJECT_SOURCE_DIR}/src/global_memory.cpp
+    ${PROJECT_SOURCE_DIR}/src/shared_memory.cpp
     ${PROJECT_SOURCE_DIR}/src/parser.cpp
     ${PROJECT_SOURCE_DIR}/src/lexer.cpp)
 target_compile_features(simtlab_execution_state_test PRIVATE cxx_std_20)
@@ -64,7 +67,10 @@ set_target_properties(simtlab_execution_state_test PROPERTIES CXX_EXTENSIONS OFF
 add_test(NAME simtlab_execution_state_test COMMAND simtlab_execution_state_test)
 
 add_executable(simtlab_arithmetic_execution_test arithmetic_execution_test.cpp
-    ${PROJECT_SOURCE_DIR}/src/execution_state.cpp ${PROJECT_SOURCE_DIR}/src/parser.cpp
+    ${PROJECT_SOURCE_DIR}/src/execution_state.cpp ${PROJECT_SOURCE_DIR}/src/block_synchronization.cpp
+    ${PROJECT_SOURCE_DIR}/src/global_memory.cpp
+    ${PROJECT_SOURCE_DIR}/src/shared_memory.cpp
+    ${PROJECT_SOURCE_DIR}/src/parser.cpp
     ${PROJECT_SOURCE_DIR}/src/lexer.cpp)
 target_compile_features(simtlab_arithmetic_execution_test PRIVATE cxx_std_20)
 target_include_directories(simtlab_arithmetic_execution_test PRIVATE ${PROJECT_SOURCE_DIR}/include)
@@ -72,7 +78,10 @@ set_target_properties(simtlab_arithmetic_execution_test PROPERTIES CXX_EXTENSION
 add_test(NAME simtlab_arithmetic_execution_test COMMAND simtlab_arithmetic_execution_test)
 
 add_executable(simtlab_predicate_execution_test predicate_execution_test.cpp
-    ${PROJECT_SOURCE_DIR}/src/execution_state.cpp ${PROJECT_SOURCE_DIR}/src/parser.cpp
+    ${PROJECT_SOURCE_DIR}/src/execution_state.cpp ${PROJECT_SOURCE_DIR}/src/block_synchronization.cpp
+    ${PROJECT_SOURCE_DIR}/src/global_memory.cpp
+    ${PROJECT_SOURCE_DIR}/src/shared_memory.cpp
+    ${PROJECT_SOURCE_DIR}/src/parser.cpp
     ${PROJECT_SOURCE_DIR}/src/lexer.cpp)
 target_compile_features(simtlab_predicate_execution_test PRIVATE cxx_std_20)
 target_include_directories(simtlab_predicate_execution_test PRIVATE ${PROJECT_SOURCE_DIR}/include)
@@ -80,9 +89,157 @@ set_target_properties(simtlab_predicate_execution_test PROPERTIES CXX_EXTENSIONS
 add_test(NAME simtlab_predicate_execution_test COMMAND simtlab_predicate_execution_test)
 
 add_executable(simtlab_end_to_end_test end_to_end_test.cpp
-    ${PROJECT_SOURCE_DIR}/src/execution_state.cpp ${PROJECT_SOURCE_DIR}/src/parser.cpp
+    ${PROJECT_SOURCE_DIR}/src/execution_state.cpp ${PROJECT_SOURCE_DIR}/src/block_synchronization.cpp
+    ${PROJECT_SOURCE_DIR}/src/global_memory.cpp
+    ${PROJECT_SOURCE_DIR}/src/shared_memory.cpp
+    ${PROJECT_SOURCE_DIR}/src/parser.cpp
     ${PROJECT_SOURCE_DIR}/src/lexer.cpp)
 target_compile_features(simtlab_end_to_end_test PRIVATE cxx_std_20)
 target_include_directories(simtlab_end_to_end_test PRIVATE ${PROJECT_SOURCE_DIR}/include)
 set_target_properties(simtlab_end_to_end_test PROPERTIES CXX_EXTENSIONS OFF)
 add_test(NAME simtlab_end_to_end_test COMMAND simtlab_end_to_end_test)
+
+add_executable(simtlab_global_memory_test global_memory_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/global_memory.cpp)
+target_compile_features(simtlab_global_memory_test PRIVATE cxx_std_20)
+target_include_directories(simtlab_global_memory_test PRIVATE ${PROJECT_SOURCE_DIR}/include)
+set_target_properties(simtlab_global_memory_test PROPERTIES CXX_EXTENSIONS OFF)
+if(MSVC)
+    target_compile_options(simtlab_global_memory_test PRIVATE /W4)
+else()
+    target_compile_options(simtlab_global_memory_test PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+add_test(NAME simtlab_global_memory_test COMMAND simtlab_global_memory_test)
+
+add_executable(simtlab_effective_address_test effective_address_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/global_memory.cpp)
+target_compile_features(simtlab_effective_address_test PRIVATE cxx_std_20)
+target_include_directories(simtlab_effective_address_test PRIVATE ${PROJECT_SOURCE_DIR}/include)
+set_target_properties(simtlab_effective_address_test PROPERTIES CXX_EXTENSIONS OFF)
+if(MSVC)
+    target_compile_options(simtlab_effective_address_test PRIVATE /W4)
+else()
+    target_compile_options(simtlab_effective_address_test PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+add_test(NAME simtlab_effective_address_test COMMAND simtlab_effective_address_test)
+
+add_executable(simtlab_memory_execution_test memory_execution_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/execution_state.cpp ${PROJECT_SOURCE_DIR}/src/block_synchronization.cpp
+    ${PROJECT_SOURCE_DIR}/src/global_memory.cpp
+    ${PROJECT_SOURCE_DIR}/src/shared_memory.cpp
+    ${PROJECT_SOURCE_DIR}/src/parser.cpp ${PROJECT_SOURCE_DIR}/src/lexer.cpp)
+target_compile_features(simtlab_memory_execution_test PRIVATE cxx_std_20)
+target_include_directories(simtlab_memory_execution_test PRIVATE ${PROJECT_SOURCE_DIR}/include)
+set_target_properties(simtlab_memory_execution_test PROPERTIES CXX_EXTENSIONS OFF)
+if(MSVC)
+    target_compile_options(simtlab_memory_execution_test PRIVATE /W4)
+else()
+    target_compile_options(simtlab_memory_execution_test PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+add_test(NAME simtlab_memory_execution_test COMMAND simtlab_memory_execution_test)
+
+add_executable(simtlab_shared_memory_test shared_memory_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/shared_memory.cpp)
+target_compile_features(simtlab_shared_memory_test PRIVATE cxx_std_20)
+target_include_directories(simtlab_shared_memory_test PRIVATE ${PROJECT_SOURCE_DIR}/include)
+set_target_properties(simtlab_shared_memory_test PROPERTIES CXX_EXTENSIONS OFF)
+if(MSVC)
+    target_compile_options(simtlab_shared_memory_test PRIVATE /W4)
+else()
+    target_compile_options(simtlab_shared_memory_test PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+add_test(NAME simtlab_shared_memory_test COMMAND simtlab_shared_memory_test)
+
+add_executable(simtlab_shared_memory_execution_test shared_memory_execution_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/execution_state.cpp ${PROJECT_SOURCE_DIR}/src/block_synchronization.cpp
+    ${PROJECT_SOURCE_DIR}/src/global_memory.cpp
+    ${PROJECT_SOURCE_DIR}/src/shared_memory.cpp ${PROJECT_SOURCE_DIR}/src/parser.cpp
+    ${PROJECT_SOURCE_DIR}/src/lexer.cpp)
+target_compile_features(simtlab_shared_memory_execution_test PRIVATE cxx_std_20)
+target_include_directories(simtlab_shared_memory_execution_test PRIVATE ${PROJECT_SOURCE_DIR}/include)
+set_target_properties(simtlab_shared_memory_execution_test PROPERTIES CXX_EXTENSIONS OFF)
+if(MSVC)
+    target_compile_options(simtlab_shared_memory_execution_test PRIVATE /W4)
+else()
+    target_compile_options(simtlab_shared_memory_execution_test PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+add_test(NAME simtlab_shared_memory_execution_test COMMAND simtlab_shared_memory_execution_test)
+
+add_executable(simtlab_barrier_execution_test barrier_execution_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/execution_state.cpp ${PROJECT_SOURCE_DIR}/src/block_synchronization.cpp
+    ${PROJECT_SOURCE_DIR}/src/global_memory.cpp ${PROJECT_SOURCE_DIR}/src/shared_memory.cpp
+    ${PROJECT_SOURCE_DIR}/src/parser.cpp ${PROJECT_SOURCE_DIR}/src/lexer.cpp)
+target_compile_features(simtlab_barrier_execution_test PRIVATE cxx_std_20)
+target_include_directories(simtlab_barrier_execution_test PRIVATE ${PROJECT_SOURCE_DIR}/include)
+set_target_properties(simtlab_barrier_execution_test PROPERTIES CXX_EXTENSIONS OFF)
+if(MSVC)
+    target_compile_options(simtlab_barrier_execution_test PRIVATE /W4)
+else()
+    target_compile_options(simtlab_barrier_execution_test PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+add_test(NAME simtlab_barrier_execution_test COMMAND simtlab_barrier_execution_test)
+
+add_executable(simtlab_branch_execution_test branch_execution_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/execution_state.cpp ${PROJECT_SOURCE_DIR}/src/block_synchronization.cpp
+    ${PROJECT_SOURCE_DIR}/src/global_memory.cpp ${PROJECT_SOURCE_DIR}/src/shared_memory.cpp
+    ${PROJECT_SOURCE_DIR}/src/parser.cpp ${PROJECT_SOURCE_DIR}/src/lexer.cpp)
+target_compile_features(simtlab_branch_execution_test PRIVATE cxx_std_20)
+target_include_directories(simtlab_branch_execution_test PRIVATE ${PROJECT_SOURCE_DIR}/include)
+set_target_properties(simtlab_branch_execution_test PROPERTIES CXX_EXTENSIONS OFF)
+if(MSVC)
+    target_compile_options(simtlab_branch_execution_test PRIVATE /W4)
+else()
+    target_compile_options(simtlab_branch_execution_test PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+add_test(NAME simtlab_branch_execution_test COMMAND simtlab_branch_execution_test)
+
+add_executable(simtlab_launch_geometry_test launch_geometry_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/execution_state.cpp
+    ${PROJECT_SOURCE_DIR}/src/block_synchronization.cpp
+    ${PROJECT_SOURCE_DIR}/src/global_memory.cpp ${PROJECT_SOURCE_DIR}/src/shared_memory.cpp
+    ${PROJECT_SOURCE_DIR}/src/parser.cpp ${PROJECT_SOURCE_DIR}/src/lexer.cpp)
+target_compile_features(simtlab_launch_geometry_test PRIVATE cxx_std_20)
+target_include_directories(simtlab_launch_geometry_test PRIVATE ${PROJECT_SOURCE_DIR}/include)
+set_target_properties(simtlab_launch_geometry_test PROPERTIES CXX_EXTENSIONS OFF)
+if(MSVC)
+    target_compile_options(simtlab_launch_geometry_test PRIVATE /W4)
+else()
+    target_compile_options(simtlab_launch_geometry_test PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+add_test(NAME simtlab_launch_geometry_test COMMAND simtlab_launch_geometry_test)
+
+add_executable(simtlab_block_execution_test block_execution_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/execution_state.cpp
+    ${PROJECT_SOURCE_DIR}/src/block_execution.cpp
+    ${PROJECT_SOURCE_DIR}/src/block_synchronization.cpp
+    ${PROJECT_SOURCE_DIR}/src/global_memory.cpp
+    ${PROJECT_SOURCE_DIR}/src/shared_memory.cpp
+    ${PROJECT_SOURCE_DIR}/src/parser.cpp ${PROJECT_SOURCE_DIR}/src/lexer.cpp)
+target_compile_features(simtlab_block_execution_test PRIVATE cxx_std_20)
+target_include_directories(simtlab_block_execution_test PRIVATE ${PROJECT_SOURCE_DIR}/include)
+set_target_properties(simtlab_block_execution_test PROPERTIES CXX_EXTENSIONS OFF)
+if(MSVC)
+    target_compile_options(simtlab_block_execution_test PRIVATE /W4)
+else()
+    target_compile_options(simtlab_block_execution_test PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+add_test(NAME simtlab_block_execution_test COMMAND simtlab_block_execution_test)
+
+add_executable(simtlab_grid_execution_test grid_execution_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/lexer.cpp
+    ${PROJECT_SOURCE_DIR}/src/parser.cpp
+    ${PROJECT_SOURCE_DIR}/src/execution_state.cpp
+    ${PROJECT_SOURCE_DIR}/src/block_execution.cpp
+    ${PROJECT_SOURCE_DIR}/src/grid_execution.cpp
+    ${PROJECT_SOURCE_DIR}/src/block_synchronization.cpp
+    ${PROJECT_SOURCE_DIR}/src/global_memory.cpp
+    ${PROJECT_SOURCE_DIR}/src/shared_memory.cpp)
+target_compile_features(simtlab_grid_execution_test PRIVATE cxx_std_20)
+target_include_directories(simtlab_grid_execution_test PRIVATE ${PROJECT_SOURCE_DIR}/include)
+set_target_properties(simtlab_grid_execution_test PROPERTIES CXX_EXTENSIONS OFF)
+if(MSVC)
+    target_compile_options(simtlab_grid_execution_test PRIVATE /W4)
+else()
+    target_compile_options(simtlab_grid_execution_test PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+add_test(NAME simtlab_grid_execution_test COMMAND simtlab_grid_execution_test)

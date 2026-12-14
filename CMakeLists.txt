@@ -11,6 +11,11 @@ add_executable(simtlab
     src/lexer.cpp
     src/parser.cpp
     src/execution_state.cpp
+    src/block_execution.cpp
+    src/grid_execution.cpp
+    src/block_synchronization.cpp
+    src/global_memory.cpp
+    src/shared_memory.cpp
 )
 target_include_directories(simtlab PRIVATE ${PROJECT_SOURCE_DIR}/include)
 

@@ -1,13 +1,16 @@
 #include <simtlab/isa/execution_state.hpp>
+#include <simtlab/isa/effective_address.hpp>
 
 #include <array>
 #include <bit>
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <variant>
+#include <vector>
 
 static_assert(sizeof(float) == sizeof(std::uint32_t),
               "SimtLab requires 32-bit float for IEEE-754 binary32 execution");
@@ -54,8 +57,9 @@ std::size_t predicateIndex(const Operand& operand)
 
 const Instruction& ExecutionState::currentInstruction() const
 {
-    const Instruction* current = pc_ < program_.instructions.size()
-        ? &program_.instructions[pc_] : nullptr;
+    const auto currentPc = pc();
+    const Instruction* current = currentPc < program_.instructions.size()
+        ? &program_.instructions[currentPc] : nullptr;
     if (terminated())
         throw std::out_of_range(executionDiagnostic(current, "program counter is past the end of the program"));
     if (current == nullptr)
@@ -74,11 +78,28 @@ void ExecutionState::advanceProgramCounterUnchecked()
 
 void ExecutionState::advanceProgramCounter()
 {
-    const Instruction* current = pc_ < program_.instructions.size()
-        ? &program_.instructions[pc_] : nullptr;
+    const auto currentPc = pc();
+    const Instruction* current = currentPc < program_.instructions.size()
+        ? &program_.instructions[currentPc] : nullptr;
     try
     {
         if (terminated()) throw std::out_of_range("cannot advance a terminated execution state");
+        if (current != nullptr && current->opcode == Opcode::BAR_SYNC)
+            throw std::runtime_error("cannot advance past BAR.SYNC without executing it");
+        const bool releasePending = block_synchronization_ != nullptr
+            && block_synchronization_->releasePending(block_warp_id_);
+        if (divergent_region_
+            && (currentPc >= divergent_region_->reconvergence_pc
+                || (!releasePending && currentPc < divergent_region_->reconvergence_pc
+                    && divergent_region_->reconvergence_pc - currentPc <= 1)))
+            throw std::runtime_error(
+                "BRA reconvergence is unsupported during active-lane tracking");
+        if (releasePending
+            && block_synchronization_->consumeRelease(block_warp_id_))
+        {
+            ++pc_;
+            return;
+        }
         advanceProgramCounterUnchecked();
     }
     catch (const std::out_of_range& error)
@@ -96,7 +117,9 @@ void ExecutionState::step()
     const Instruction* instruction = nullptr;
     try
     {
-        if (pc_ < program_.instructions.size()) instruction = &program_.instructions[pc_];
+        if (block_synchronization_ != nullptr
+            && block_synchronization_->consumeRelease(block_warp_id_))
+            ++pc_;
         instruction = &currentInstruction();
         executeInstruction(*instruction);
     }
@@ -112,6 +135,25 @@ void ExecutionState::step()
 
 void ExecutionState::executeInstruction(const Instruction& instruction)
 {
+    if (divergent_region_
+        && pc_ == divergent_region_->reconvergence_pc)
+    {
+        if (divergent_region_->current_path == DivergentPath::Taken)
+        {
+            divergent_region_->completed_taken_mask = warp_.active_mask_;
+            warp_.active_mask_ = divergent_region_->deferred_mask;
+            divergent_region_->deferred_mask = 0;
+            divergent_region_->current_path = DivergentPath::Deferred;
+            pc_ = divergent_region_->deferred_pc;
+        }
+        else
+        {
+            warp_.active_mask_ |= divergent_region_->completed_taken_mask;
+            divergent_region_.reset();
+        }
+        return;
+    }
+
     const Opcode opcode = instruction.opcode;
     std::size_t operandCount = 3;
     bool immediateAllowed = false;
@@ -119,6 +161,17 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
     bool isFloatComparison = false;
     bool isFma = false;
     bool isExit = false;
+    bool isLdg = false;
+    bool isStg = false;
+    bool isBarrier = false;
+    bool isBra = false;
+    bool isJmp = false;
+    bool isSreg = false;
+    bool isLds = false;
+    bool isSts = false;
+    std::uint32_t barrierId = 0;
+    std::size_t branchTarget = 0;
+    std::optional<std::size_t> branchReconvergenceTarget;
     switch (opcode)
     {
     case Opcode::ADD:
@@ -148,25 +201,152 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
         hasDestinationPredicate = true;
         isFloatComparison = true;
         break;
+    case Opcode::LDG: isLdg = true; break;
+    case Opcode::STG: isStg = true; break;
+    case Opcode::BAR_SYNC: isBarrier = true; operandCount = 1; break;
+    case Opcode::BRA: isBra = true; operandCount = 2; break;
+    case Opcode::JMP: isJmp = true; operandCount = 1; break;
+    case Opcode::SREG:
+        if (!launch_) throw std::runtime_error("unsupported instruction in execution state");
+        isSreg = true;
+        operandCount = 2;
+        break;
+    case Opcode::LDS: isLds = true; break;
+    case Opcode::STS: isSts = true; break;
     case Opcode::EXIT: isExit = true; operandCount = 0; break;
     default: throw std::runtime_error("unsupported instruction in execution state");
     }
     if (instruction.operands.size() != operandCount)
         throw std::runtime_error("invalid operand count for instruction");
 
+    if (isBarrier)
+    {
+        const auto* id = std::get_if<std::uint32_t>(&instruction.operands[0]);
+        if (id == nullptr || *id > 15)
+            throw std::runtime_error("invalid barrier ID; expected 0 through 15");
+        barrierId = *id;
+    }
+    if (isBra || isJmp)
+    {
+        const char* mnemonic = isBra ? "BRA" : "JMP";
+        if (isBra && divergent_region_)
+            throw std::runtime_error(
+                "nested BRA is unsupported during active-lane tracking");
+        const auto resolveTarget = [&](std::size_t operandIndex, const char* role)
+        {
+            const auto* label = std::get_if<LabelOperand>(&instruction.operands[operandIndex]);
+            if (label == nullptr)
+                throw std::runtime_error(std::string("invalid operands for ") + mnemonic);
+            const auto target = program_.labels.find(label->name);
+            if (target == program_.labels.end())
+                throw std::runtime_error(std::string("undefined ") + mnemonic + " "
+                    + role + " label '" + label->name + "'");
+            if (target->second >= program_.instructions.size())
+                throw std::runtime_error(std::string("invalid ") + mnemonic + " "
+                    + role + " label '" + label->name + "'; target does not identify an instruction");
+            return target->second;
+        };
+
+        branchTarget = resolveTarget(0, "target");
+        if (isBra)
+        {
+            branchReconvergenceTarget = resolveTarget(1, "reconvergence target");
+            if (!(pc_ < branchTarget && branchTarget < *branchReconvergenceTarget
+                  && pc_ + 1 < *branchReconvergenceTarget))
+                throw std::runtime_error(
+                    "invalid BRA target or reconvergence ordering");
+        }
+    }
+
     std::size_t predicateDestination = 0;
     std::size_t destination = 0;
     std::size_t source1 = 0;
     std::size_t source2 = 0;
     std::size_t source3 = 0;
+    std::size_t storeSource = 0;
+    std::size_t sregDestination = 0;
+    const SpecialRegister* specialRegister = nullptr;
     bool source2IsRegister = true;
-    if (hasDestinationPredicate)
+    const MemoryOperand* memoryOperand = nullptr;
+    std::uint8_t memoryWidth = 0;
+    if (isLdg)
+    {
+        destination = registerIndex(instruction.operands[0]);
+        memoryOperand = std::get_if<MemoryOperand>(&instruction.operands[1]);
+        const auto* width = std::get_if<MemoryWidth>(&instruction.operands[2]);
+        if (memoryOperand == nullptr || width == nullptr)
+            throw std::runtime_error("invalid operands for LDG");
+        if (static_cast<unsigned int>(memoryOperand->base) >= GPR_COUNT)
+            throw std::runtime_error("invalid base GPR index for LDG");
+        if (const auto* offset = std::get_if<GprIndex>(&memoryOperand->offset);
+            offset != nullptr && static_cast<unsigned int>(*offset) >= GPR_COUNT)
+            throw std::runtime_error("invalid offset GPR index for LDG");
+        memoryWidth = static_cast<std::uint8_t>(*width);
+        if (memoryWidth != 1 && memoryWidth != 2 && memoryWidth != 4)
+            throw std::runtime_error("invalid memory width for LDG");
+    }
+    else if (isStg)
+    {
+        memoryOperand = std::get_if<MemoryOperand>(&instruction.operands[0]);
+        storeSource = registerIndex(instruction.operands[1]);
+        const auto* width = std::get_if<MemoryWidth>(&instruction.operands[2]);
+        if (memoryOperand == nullptr || width == nullptr)
+            throw std::runtime_error("invalid operands for STG");
+        if (static_cast<unsigned int>(memoryOperand->base) >= GPR_COUNT)
+            throw std::runtime_error("invalid base GPR index for STG");
+        if (const auto* offset = std::get_if<GprIndex>(&memoryOperand->offset);
+            offset != nullptr && static_cast<unsigned int>(*offset) >= GPR_COUNT)
+            throw std::runtime_error("invalid offset GPR index for STG");
+        memoryWidth = static_cast<std::uint8_t>(*width);
+        if (memoryWidth != 1 && memoryWidth != 2 && memoryWidth != 4)
+            throw std::runtime_error("invalid memory width for STG");
+    }
+    else if (isLds)
+    {
+        destination = registerIndex(instruction.operands[0]);
+        memoryOperand = std::get_if<MemoryOperand>(&instruction.operands[1]);
+        const auto* width = std::get_if<MemoryWidth>(&instruction.operands[2]);
+        if (memoryOperand == nullptr || width == nullptr)
+            throw std::runtime_error("invalid operands for LDS");
+        if (static_cast<unsigned int>(memoryOperand->base) >= GPR_COUNT)
+            throw std::runtime_error("invalid base GPR index for LDS");
+        if (const auto* offset = std::get_if<GprIndex>(&memoryOperand->offset);
+            offset != nullptr && static_cast<unsigned int>(*offset) >= GPR_COUNT)
+            throw std::runtime_error("invalid offset GPR index for LDS");
+        memoryWidth = static_cast<std::uint8_t>(*width);
+        if (memoryWidth != 1 && memoryWidth != 2 && memoryWidth != 4)
+            throw std::runtime_error("invalid memory width for LDS");
+    }
+    else if (isSts)
+    {
+        memoryOperand = std::get_if<MemoryOperand>(&instruction.operands[0]);
+        storeSource = registerIndex(instruction.operands[1]);
+        const auto* width = std::get_if<MemoryWidth>(&instruction.operands[2]);
+        if (memoryOperand == nullptr || width == nullptr)
+            throw std::runtime_error("invalid operands for STS");
+        if (static_cast<unsigned int>(memoryOperand->base) >= GPR_COUNT)
+            throw std::runtime_error("invalid base GPR index for STS");
+        if (const auto* offset = std::get_if<GprIndex>(&memoryOperand->offset);
+            offset != nullptr && static_cast<unsigned int>(*offset) >= GPR_COUNT)
+            throw std::runtime_error("invalid offset GPR index for STS");
+        memoryWidth = static_cast<std::uint8_t>(*width);
+        if (memoryWidth != 1 && memoryWidth != 2 && memoryWidth != 4)
+            throw std::runtime_error("invalid memory width for STS");
+    }
+    else if (isSreg)
+    {
+        sregDestination = registerIndex(instruction.operands[0]);
+        specialRegister = std::get_if<SpecialRegister>(&instruction.operands[1]);
+        if (specialRegister == nullptr)
+            throw std::runtime_error("invalid special-register operand for SREG");
+    }
+    else if (hasDestinationPredicate)
     {
         predicateDestination = predicateIndex(instruction.operands[0]);
         source1 = registerIndex(instruction.operands[1]);
         source2 = registerIndex(instruction.operands[2]);
     }
-    else if (!isExit)
+    else if (!isExit && !isBarrier && !isBra && !isJmp)
     {
         destination = registerIndex(instruction.operands[0]);
         source1 = registerIndex(instruction.operands[1]);
@@ -208,6 +388,120 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
         }
     }
 
+    if (isSreg)
+    {
+        if (pc_ + 1 == program_.instructions.size() && warp_.active_mask_ != 0)
+            throw std::runtime_error("program ends while lanes remain active");
+        const auto& context = *launch_;
+        const auto valueFor = [&](std::size_t laneIndex) -> std::uint32_t
+        {
+            const std::uint64_t threadId = context.warpId() * WARP_SIZE + laneIndex;
+            const auto thread = Coordinate3{
+                static_cast<std::uint32_t>(threadId % context.blockDim().x),
+                static_cast<std::uint32_t>((threadId / context.blockDim().x)
+                    % context.blockDim().y),
+                static_cast<std::uint32_t>(threadId
+                    / (static_cast<std::uint64_t>(context.blockDim().x)
+                        * context.blockDim().y))};
+            switch (*specialRegister)
+            {
+            case SpecialRegister::LANEID: return static_cast<std::uint32_t>(laneIndex);
+            case SpecialRegister::WARPID:
+                if (context.warpId() > UINT32_MAX)
+                    throw std::overflow_error("warp ID cannot be represented by SREG");
+                return static_cast<std::uint32_t>(context.warpId());
+            case SpecialRegister::TID_X: return thread.x;
+            case SpecialRegister::TID_Y: return thread.y;
+            case SpecialRegister::TID_Z: return thread.z;
+            case SpecialRegister::CTAID_X: return context.blockCoordinates().x;
+            case SpecialRegister::CTAID_Y: return context.blockCoordinates().y;
+            case SpecialRegister::CTAID_Z: return context.blockCoordinates().z;
+            case SpecialRegister::NTID_X: return context.blockDim().x;
+            case SpecialRegister::NTID_Y: return context.blockDim().y;
+            case SpecialRegister::NTID_Z: return context.blockDim().z;
+            case SpecialRegister::GRIDID_X: return context.gridDim().x;
+            case SpecialRegister::GRIDID_Y: return context.gridDim().y;
+            case SpecialRegister::GRIDID_Z: return context.gridDim().z;
+            }
+            throw std::runtime_error("unsupported special-register operand for SREG");
+        };
+        std::array<std::uint32_t, WARP_SIZE> results{};
+        for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
+            if ((participatingMask & (std::uint32_t{1} << laneIndex)) != 0)
+                results[laneIndex] = valueFor(laneIndex);
+        for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
+            if ((participatingMask & (std::uint32_t{1} << laneIndex)) != 0)
+                warp_.lanes[laneIndex].general_purpose_registers[sregDestination] = results[laneIndex];
+        advanceProgramCounterUnchecked();
+        return;
+    }
+
+    if (isBra || isJmp)
+    {
+        if (participatingMask != 0 && participatingMask != warp_.active_mask_)
+        {
+            if (isBra)
+            {
+                divergent_region_.emplace(DivergentRegion{
+                    pc_ + 1,
+                    *branchReconvergenceTarget,
+                    warp_.active_mask_ & ~participatingMask});
+                warp_.active_mask_ = participatingMask;
+                pc_ = branchTarget;
+                return;
+            }
+            throw std::runtime_error(
+                "predicated JMP requires a uniform predicate across active lanes");
+        }
+
+        if (participatingMask == warp_.active_mask_)
+        {
+            if (isJmp && divergent_region_
+                && branchTarget != divergent_region_->reconvergence_pc)
+                throw std::runtime_error(
+                    "JMP within a divergent region must target reconvergence");
+            pc_ = branchTarget;
+            return;
+        }
+        if (pc_ + 1 >= program_.instructions.size())
+            throw std::runtime_error("program ends while lanes remain active");
+        ++pc_;
+        return;
+    }
+
+    if (isExit && divergent_region_)
+    {
+        const std::uint32_t remainingMask = warp_.active_mask_ & ~participatingMask;
+        if (remainingMask != 0 && pc_ + 1 == program_.instructions.size())
+            throw std::runtime_error("program ends while lanes remain active");
+
+        if (remainingMask != 0)
+        {
+            warp_.active_mask_ = remainingMask;
+            advanceProgramCounterUnchecked();
+            return;
+        }
+
+        if (divergent_region_->current_path == DivergentPath::Taken)
+        {
+            warp_.active_mask_ = divergent_region_->deferred_mask;
+            divergent_region_->deferred_mask = 0;
+            divergent_region_->current_path = DivergentPath::Deferred;
+            pc_ = divergent_region_->deferred_pc;
+            return;
+        }
+
+        const std::uint32_t survivingTakenMask =
+            divergent_region_->completed_taken_mask;
+        if (survivingTakenMask == 0 && block_synchronization_ != nullptr)
+            block_synchronization_->retire(block_warp_id_);
+        const auto reconvergencePc = divergent_region_->reconvergence_pc;
+        divergent_region_.reset();
+        warp_.active_mask_ = survivingTakenMask;
+        pc_ = reconvergencePc;
+        return;
+    }
+
     if (pc_ + 1 == program_.instructions.size())
     {
         const std::uint32_t remainingMask = isExit
@@ -218,7 +512,132 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
 
     if (isExit)
     {
-        warp_.active_mask_ &= ~participatingMask;
+        const std::uint32_t remainingMask = warp_.active_mask_ & ~participatingMask;
+        if (remainingMask == 0 && block_synchronization_ != nullptr)
+            block_synchronization_->retire(block_warp_id_);
+        warp_.active_mask_ = remainingMask;
+        advanceProgramCounterUnchecked();
+        return;
+    }
+
+    if (isBarrier)
+    {
+        if (divergent_region_)
+            throw std::runtime_error(
+                "BAR.SYNC with deferred lanes is unsupported during active-lane tracking");
+        if (block_synchronization_ == nullptr)
+            throw std::runtime_error("BAR.SYNC requires a bound block synchronization instance");
+        if (block_synchronization_->isWaiting(block_warp_id_)) return;
+        if (participatingMask != warp_.active_mask_)
+            block_synchronization_->rejectPartialParticipation(block_warp_id_, barrierId);
+        const bool released = block_synchronization_->arrive(block_warp_id_, barrierId);
+        if (released)
+        {
+            if (!block_synchronization_->consumeRelease(block_warp_id_))
+                throw std::logic_error("released barrier did not mark its final arrival");
+            advanceProgramCounterUnchecked();
+        }
+        return;
+    }
+
+    if (isLdg)
+    {
+        if (participatingMask != 0 && global_memory_ == nullptr)
+            throw std::runtime_error("LDG requires a bound global memory instance");
+
+        for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
+        {
+            const std::uint32_t laneBit = std::uint32_t{1} << laneIndex;
+            if ((participatingMask & laneBit) == 0) continue;
+            const auto address = checkedEffectiveAddress(*memoryOperand, warp_.lanes[laneIndex]);
+            integerResults[laneIndex] = global_memory_->load(address, memoryWidth);
+        }
+
+        for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
+            if ((participatingMask & (std::uint32_t{1} << laneIndex)) != 0)
+                warp_.lanes[laneIndex].general_purpose_registers[destination] =
+                    integerResults[laneIndex];
+        advanceProgramCounterUnchecked();
+        return;
+    }
+
+    if (isStg)
+    {
+        if (participatingMask != 0 && global_memory_ == nullptr)
+            throw std::runtime_error("STG requires a bound global memory instance");
+
+        std::vector<GlobalStore> stores;
+        stores.reserve(WARP_SIZE);
+        for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
+        {
+            const std::uint32_t laneBit = std::uint32_t{1} << laneIndex;
+            if ((participatingMask & laneBit) == 0) continue;
+            const auto& lane = warp_.lanes[laneIndex];
+            stores.push_back({
+                checkedEffectiveAddress(*memoryOperand, lane),
+                lane.general_purpose_registers[storeSource],
+                memoryWidth});
+        }
+
+        if (!stores.empty()) global_memory_->storeBatch(stores);
+        advanceProgramCounterUnchecked();
+        return;
+    }
+
+    if (isLds)
+    {
+        if (participatingMask != 0 && shared_memory_ == nullptr)
+            throw std::runtime_error("LDS requires a bound shared memory instance");
+
+        std::array<SharedAddress, WARP_SIZE> addresses{};
+        for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
+        {
+            const std::uint32_t laneBit = std::uint32_t{1} << laneIndex;
+            if ((participatingMask & laneBit) == 0) continue;
+            addresses[laneIndex] =
+                checkedEffectiveAddress(*memoryOperand, warp_.lanes[laneIndex]);
+            shared_memory_->validateRange(addresses[laneIndex], memoryWidth);
+        }
+
+        for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
+        {
+            const std::uint32_t laneBit = std::uint32_t{1} << laneIndex;
+            if ((participatingMask & laneBit) == 0) continue;
+            integerResults[laneIndex] = shared_memory_->load(addresses[laneIndex], memoryWidth);
+        }
+
+        for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
+            if ((participatingMask & (std::uint32_t{1} << laneIndex)) != 0)
+                warp_.lanes[laneIndex].general_purpose_registers[destination] =
+                    integerResults[laneIndex];
+        advanceProgramCounterUnchecked();
+        return;
+    }
+
+    if (isSts)
+    {
+        if (participatingMask != 0 && shared_memory_ == nullptr)
+            throw std::runtime_error("STS requires a bound shared memory instance");
+        if (participatingMask == 0)
+        {
+            advanceProgramCounterUnchecked();
+            return;
+        }
+
+        std::vector<SharedStore> stores;
+        stores.reserve(WARP_SIZE);
+        for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
+        {
+            const std::uint32_t laneBit = std::uint32_t{1} << laneIndex;
+            if ((participatingMask & laneBit) == 0) continue;
+            const auto& lane = warp_.lanes[laneIndex];
+            stores.push_back({
+                checkedEffectiveAddress(*memoryOperand, lane),
+                lane.general_purpose_registers[storeSource],
+                memoryWidth});
+        }
+
+        if (!stores.empty()) shared_memory_->storeBatch(stores);
         advanceProgramCounterUnchecked();
         return;
     }

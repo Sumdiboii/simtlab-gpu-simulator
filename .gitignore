@@ -29,3 +29,5 @@ compile_commands.json
 *.swp
 *.swo
 .DS_Store
+
+/build-phase21-verify/

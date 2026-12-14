@@ -1,198 +1,187 @@
-# SimtLab Technical Specification
+# SimtLab — Revised Specification
 
-**Status:** Phase 0.1 baseline. This document is the architectural source of truth; changes require an explicit specification revision.
+**Project:** GPU Architecture Simulator
 
-## 1. Scope and design philosophy
+**Core implementation:** C++20
 
-SimtLab is an educational CPU-based simulator for understanding kernel execution on a simplified SIMT machine. It loads a small assembly mini-ISA, launches blocks over a grid and executes instructions warp by warp. Simulation is single-threaded on the host; parallelism is represented by deterministic interleaving of warp state.
+**Platform/tooling target:** Linux, CMake, and GoogleTest. Current tests are standalone C++ executables registered with CTest; GoogleTest is not yet a dependency.
 
-Included are 32-lane warps, predication, divergence and reconvergence, global and per-block shared memory, coalescing and bank-conflict accounting, configurable instruction costs and scheduling, SM resource-limited occupancy, conceptual tile MMA, small representative workloads, and text/JSON statistics. The executable is `simtlab`; the C++ namespace is `simtlab`.
+**Planned validation:** a small Rust harness and CUDA reference kernels run on remote NVIDIA hardware
 
-Excluded are PTX/SASS compatibility, detailed cache hierarchy, DRAM controllers, accurate NVIDIA timing or tensor-core behavior, multi-GPU execution, real parallel simulation and GUI development. Simulated cycles are internal scheduling units and do not map directly to nanoseconds or real GPU cycles. Phase 7 will calibrate placeholder costs using T4 microbenchmarks; the model remains cycle-approximate, not cycle-accurate.
+This document is the source of truth for project scope, established execution behavior, implementation status, and remaining work. A phase is complete only when its required behavior is implemented and supported by observable tests.
 
-Keep the implementation understandable and testable: prefer deterministic rules, a small ISA, explicit assumptions, small workloads, and no premature optimization or unplanned features.
+## 1. Project overview and objectives
 
-## 2. Mini-ISA
+SimtLab is a compact educational GPU architecture simulator. Its CPU-executed interpreter models a small SIMT instruction set, 32-lane warps, memory, synchronization, and selected aspects of scheduling and performance.
 
-### 2.1 Assembly conventions
+The project aims to demonstrate:
 
-Use one instruction per line. Mnemonics/registers are case-insensitive; commas separate operands; labels are identifiers followed by `:` on a line; `#` begins a comment. Blank lines are ignored. GPRs are `r0`–`r31`, each a 32-bit untagged bit pattern; predicate registers are `p0`–`p3`. Integer literals are decimal or `0x` hexadecimal, with optional sign. Floating literals are decimal and rounded to IEEE-754 binary32. Integer arithmetic wraps modulo 2^32. The consuming opcode determines whether a GPR bit pattern is treated as integer or f32; comparisons never infer a type.
+1. SIMT instruction execution and warp behavior.
+2. Global and shared memory with block synchronization.
+3. Simplified scheduling and occupancy.
+4. A small set of representative AI workloads and matrix operations.
+5. Independent validation using Rust and selected CUDA reference kernels.
 
-Memory is byte-addressable. A memory operand is `[base]`, `[base+imm]`, `[base-imm]`, or `[base+rN]`; base and register offsets are unsigned 32-bit addresses, and immediate displacements are signed 32-bit values. Address addition is evaluated as a mathematical signed sum and must lie in `[0, 2^32-1]`; otherwise it raises an address-overflow error. The global address space has size at most 2^32 bytes (4 GiB), with valid byte addresses 0 through 2^32−1 and an exclusive allocation end no greater than 2^32. Access widths for scalar memory instructions are exactly 1, 2 or 4 bytes. Loads zero-extend; stores use the low bytes of the source register. All values are little-endian. There are no vector memory instructions.
+SimtLab is not cycle-accurate NVIDIA hardware emulation. Timing, scheduling, occupancy, and performance statistics are simplified simulator estimates.
 
-An optional `@pN` or `@!pN` prefix predicates ordinary instructions lane by lane. A false predicate causes no architectural operation or memory request, though the warp instruction still issues and consumes its normal issue slot. At issue, **active lanes** are those in the warp's active mask; **participating lanes** are active lanes whose instruction predicate is true; **retired lanes** are permanently removed from execution. Control-flow predication is defined in §4. `EXIT` retires selected lanes; any remaining active lanes continue at the next PC. All GPRs initialize to zero except registers bound to launch arguments; predicates initialize false. Invalid register references, operand forms, or writes to read-only special registers are errors.
+## 2. Architecture and established semantics
 
-In the table, `d` is a GPR destination, `p` a predicate destination, `a`/`b`/`c` GPR sources, `imm` an immediate, and `width` one of 1, 2, 4. Unless stated otherwise, operations apply independently to active lanes. Cost categories resolve through §7.
+### 2.1 ISA and single-warp execution
 
-| Mnemonic | Operand format and interpretation | Semantics | Predication | Cost |
-|---|---|---|---|---|
-| ADD | `d,a,b` or `d,a,imm`; u32 bit patterns | wrapping addition | Yes | integer |
-| SUB | `d,a,b` or `d,a,imm`; u32 bit patterns | wrapping subtraction | Yes | integer |
-| MUL | `d,a,b`; u32 bit patterns | low 32 bits of product | Yes | integer |
-| FADD | `d,a,b`; f32 | binary32 addition | Yes | float |
-| FMUL | `d,a,b`; f32 | binary32 multiplication | Yes | float |
-| FMA | `d,a,b,c`; f32 | `a*b+c`, one rounding (fused multiply-add) | Yes | FMA |
-| AND | `d,a,b` or `d,a,imm`; u32 | bitwise AND | Yes | integer |
-| OR | `d,a,b` or `d,a,imm`; u32 | bitwise OR | Yes | integer |
-| SHL | `d,a,b/imm`; u32 | left shift by count's low 5 bits | Yes | integer |
-| SHR | `d,a,b/imm`; u32 | logical right shift by count's low 5 bits | Yes | integer |
-| SETP.EQ | `p,a,b`; integer | true when 32-bit patterns equal | Yes | integer |
-| SETP.NE | `p,a,b`; integer | true when 32-bit patterns differ | Yes | integer |
-| SETP.LT | `p,a,b`; signed i32 | signed less-than | Yes | integer |
-| SETP.LE | `p,a,b`; signed i32 | signed less-or-equal | Yes | integer |
-| SETP.GT | `p,a,b`; signed i32 | signed greater-than | Yes | integer |
-| SETP.GE | `p,a,b`; signed i32 | signed greater-or-equal | Yes | integer |
-| SETP.FEQ | `p,a,b`; f32 | IEEE ordered equality | Yes | float |
-| SETP.FNE | `p,a,b`; f32 | IEEE inequality, true if unordered | Yes | float |
-| SETP.FLT | `p,a,b`; f32 | IEEE ordered less-than | Yes | float |
-| SETP.FLE | `p,a,b`; f32 | IEEE ordered less-or-equal | Yes | float |
-| SETP.FGT | `p,a,b`; f32 | IEEE ordered greater-than | Yes | float |
-| SETP.FGE | `p,a,b`; f32 | IEEE ordered greater-or-equal | Yes | float |
-| LDG | `d,[addr],width`; unsigned result | load global bytes, zero-extended | Yes | global memory |
-| STG | `[addr],a,width`; low bytes | store to global memory | Yes | global memory |
-| LDS | `d,[addr],width`; unsigned result | load block shared bytes, zero-extended | Yes | shared memory |
-| STS | `[addr],a,width`; low bytes | store to block shared memory | Yes | shared memory |
-| BRA | `target,reconv` | split lanes by predicate; §4 | Lane selection | branch |
-| JMP | `target` | all-active transfer, all-or-none predicated transfer; §4 | Yes, mixed predicate errors | branch |
-| BAR.SYNC | `imm`; barrier ID 0–15 | block barrier; §6 | Full participating warp only | barrier |
-| EXIT | no operands | retire selected lanes | Yes | branch |
-| SREG | `d,special` | read special register as u32; §2.2 | Yes | integer |
-| MMA.M16N16K16 | `d,a,b`; base GPRs | 16×16×16 tile multiply-accumulate; §8 | Unpredicated full warp only | MMA |
+The implementation is C++20. The assembler accepts one instruction per line, case-insensitive mnemonics and register names, comma-separated operands, labels ending in `:`, `#` comments, and blank lines. It retains parsed instruction, operand, opcode, source-location, label-resolution, and structural-validation information.
 
-There are 32 concrete forms: ten arithmetic/logic instructions, twelve `SETP` forms, four memory instructions, four control instructions, `SREG`, and `MMA.M16N16K16`.
+Each warp has 32 lanes, one common program counter, per-lane state, and an active mask. A lane has 32 untagged 32-bit general-purpose registers (`r0`–`r31`) and four predicate registers (`p0`–`p3`). An empty program starts terminated; otherwise all lanes start active. The host executes deterministically and single-threadedly.
 
-Special registers are `LANEID`, `WARPID`, `TID.X/Y/Z`, `CTAID.X/Y/Z`, `NTID.X/Y/Z`, and `GRIDID.X/Y/Z`. Coordinates are u32; `TID` is the original block coordinate, `CTAID` the block coordinate, and `NTID`/`GRIDID` the block/grid dimensions. Their coordinate flattening and warp/lane mapping are defined in §10. Global pointers are 32-bit GPR byte addresses supplied through launch allocation bindings; no special register contains a pointer.
+Supported Phase 1 execution includes:
 
-Example:
+- Wrapping 32-bit integer add/subtract; low 32 bits of integer multiplication.
+- Binary32 floating-point add, multiply, and fused multiply-add.
+- Bitwise AND/OR and shifts whose count uses the low five bits.
+- Integer and binary32 predicate comparisons.
+- Lane predication and `EXIT`.
 
-```asm
-; r0 = thread x; load and increment one word
-SREG r0, TID.X
-MUL r1, r0, 4
-LDG r2, [r10+r1], 4
-ADD r2, r2, 1
-STG [r11+r1], r2, 4
-EXIT
-```
+Integer comparison ordering uses signed 32-bit interpretation. Floating-point comparisons use IEEE-754 binary32 behavior, including unordered `FNE`. Errors include source location when available; missing source locations for programmatically constructed instructions are reported explicitly.
 
-This example assumes the input and output allocation bases are bound to `r10` and `r11`.
+At instruction issue, **active lanes** are live lanes in the current active mask. **Participating lanes** are active lanes whose instruction predicate is true. False-predicated lanes have no instruction effect, and retired lanes never reactivate.
 
-## 3. Registers and execution model
+Parsing a deferred instruction does not imply runtime support for it. Current runtime support and milestones are listed in §3.
 
-Each thread owns 32 GPRs and four predicates. Each warp has one PC, per-lane register/predicate state, a 32-bit active mask, reconvergence stack, ready cycle, and state. A block is nonempty and contains a positive multiple of 32 threads; partial warps are disallowed. Warps and lanes follow increasing flattened thread order, lane ID equal to flattened thread index modulo 32. A retired lane is permanently inactive. A warp completes when no live lanes remain. Invalid register references are diagnosed, not clamped or defaulted.
+### 2.2 Memory
 
-## 4. Divergence, reconvergence, and EXIT
+Memory operands are `[base]`, `[base+imm]`, `[base-imm]`, and `[base+rN]`. Bases and register offsets are unsigned 32-bit values; immediate displacements are signed 32-bit values. Each lane computes its address from its own register state. Address arithmetic is checked without 32-bit wraparound, and the complete access range must be valid.
 
-`BRA target,reconv` uses the current active mask. For `@pN BRA`, `T` is the subset with `pN=true` and `F` the remaining active lanes; for `@!pN`, these sets reverse. An unprefixed `BRA` takes all active lanes and has empty `F`. If one set is empty, continue at target for `T` or at the next PC for `F`, without a stack entry. If both are nonempty, push `{reconv_pc, deferred_pc=pc+1, deferred_mask=F, reconv_mask=T}`, execute `T` first at target. A reconvergence label must be a valid instruction PC and both nonterminated paths must reach it.
+Global memory is byte-addressable, zero-initialized, and allocation-bounded in a 32-bit address space. Allocations have stable, non-overlapping, 16-byte-aligned bases; zero-sized allocations are rejected, and an exclusive end may be \(2^{32}\). Shared memory is a zero-initialized byte array owned by one block. Scalar access widths are 1, 2, or 4 bytes; values are little-endian, loads zero-extend, and stores write the low requested bytes.
 
-An unprefixed `JMP` transfers all active lanes. For predicated `JMP`, all active lanes satisfying the predicate jump and none satisfying it continue at the next PC; if the predicate is mixed across active lanes, raise a runtime error. `JMP` never creates a divergence or reconvergence entry.
+For LDG, STG, LDS, and STS, inactive and predicated-off lanes do not access memory and need not have valid addresses. A warp memory instruction validates every participating lane's effective address and complete range before applying effects. A failing instruction has no partial memory effects; failed loads do not partially update destination registers. Lane effects are applied in increasing lane ID. For overlapping stores, the highest participating lane ID supplies the final value of each overlapping byte.
 
-When a path reaches its saved reconvergence PC, switch to the deferred path if one remains. When the deferred path reaches that PC, pop the entry and restore the union of its saved masks, with all already-retired lanes removed. If `EXIT` retires only part of the current active mask, the remaining active lanes continue at the next PC. If it retires all lanes on the current path, the scheduler unwinds the innermost outstanding entry: run its deferred path if it has live lanes, otherwise complete that entry and continue unwinding. Retired lanes are removed from all masks in all outstanding entries and can never reactivate. Thus, if either divergent path terminates, its deferred/sibling path still executes when live lanes remain. Nested divergence uses a stack and is processed last-in, first-out. A jump that skips or crosses the top entry's reconvergence PC is invalid, except a `JMP` directly to that PC. Reaching the end of the program with live lanes is invalid control flow. Invalid target/reconvergence flow and stack overflow (default maximum depth 32, configurable) produce runtime errors. Divergent-branch count increments only when both split masks are nonempty.
+### 2.3 Block synchronization
 
-Example: lanes with `p0=true` take the then path; the others execute the else path. Both explicitly reach `done`.
+`BAR.SYNC id` uses barrier IDs 0–15 and synchronizes the required live warps of one block at a dynamic encounter. All lanes in a participating warp must participate; a warp with any retired lanes cannot reach a barrier. A waiting warp remains blocked until all required warps reach the same barrier ID and encounter; then the required warps are released. Barrier state is block-local, and IDs may be reused at later encounters.
 
-```asm
-SETP.LT p0, r0, 16
-@p0 BRA then_path, done
-else_path:
-ADD r1, r1, 2
-JMP done
-then_path:
-ADD r1, r1, 1
-done:
-EXIT
-```
+Impossible or inconsistent participation is reported as an unreleasable-barrier/deadlock error. Retiring a required warp during an active encounter fails without retiring it. A rejected arrival does not newly mark the participant as waiting. Host-side coordination is deterministic and single-threaded; barriers do not imply host threads or parallel execution.
 
-## 5. Memory model
+**Known implementation discrepancy:** current `ExecutionState` rejects a barrier when predication excludes any currently active lane, but it does not reject a warp solely because earlier `EXIT` instructions retired some lanes. In that case, if every remaining active lane participates, the implementation allows arrival. Existing tests cover predicated partial participation, not `EXIT` followed by `BAR.SYNC`. The contract above retains the previously specified rule; this discrepancy must not be mistaken for behavior already enforced by the implementation.
 
-### Global memory
+### 2.4 Control flow status and boundary
 
-Global memory is one flat byte array of at most 4 GiB, divided into bounded allocations with stable base addresses. Host input copies bytes into an allocation; host output copies a selected range back. Allocations do not overlap. Blocks share this space. Effective addresses use the 32-bit base-plus-offset rule in §2.1; any arithmetic overflow or participating-lane access outside its allocation is a runtime error. Nonparticipating lanes perform no access.
+Uniform `BRA` and `JMP` execute with their resolved labels and update the common PC. Outside a divergent region, `JMP` transfers all active lanes when all satisfy its predicate, falls through when none do, and rejects mixed predicate results.
 
-Each participating lane access is one global request. For each warp memory instruction, collect all 128-byte segments touched by participating-lane byte ranges: segment number is `floor(byte_address/128)`, and an access crossing a boundary touches both segments. Global segment count sums distinct segments per instruction, not across the whole kernel. Coalescing efficiency is total useful bytes from participating lanes divided by 128 times total counted segments, bounded by 1; it is 1 when there are no segments, with zero requests reported separately. Functional loads/stores occur at issue in increasing lane-ID order; overlapping stores leave the highest lane's bytes last. This deterministic rule does not define hardware race behavior.
+For a mixed-predicate `BRA`, the current implementation records the taken and deferred lane masks, executes the taken mask at the target first, and retains deferred-lane state. The masks are disjoint and together contain the lanes that were active at the branch. Deferred lanes keep the execution state non-terminated.
 
-### Shared memory
+The interpreter switches to the deferred path when the taken path exits and reunites the surviving lanes at the declared reconvergence point. This is simplified warp divergence and reconvergence: nested divergence and control-flow, barrier, or exit operations that cannot be handled safely with deferred lanes are rejected. It is not a full hardware reconvergence model.
 
-Each block owns a zero-initialized byte array sized at launch, private to that block. Participating-lane byte ranges map to bank `floor(address/4) mod 32` and aligned word `floor(address/4)`. A lane spanning multiple words contributes to each corresponding bank/word. For reads, lanes requesting the same word are one broadcast; distinct words in one bank conflict. For writes, one lane contributes one request per distinct word address it touches; different lanes writing the same word remain distinct requests and are applied in increasing lane ID, highest lane last. Write conflict degree is the maximum number of distinct `(lane, word address)` requests in any bank; bytes within one lane/word are never counted separately. Read conflict degree is the maximum number of distinct word addresses in any bank after same-address broadcasts. The instruction conflict degree is the maximum of these bank counts (zero if no requests); the counter adds `max(0, degree−1)` per shared instruction. Bounds violations are runtime errors. Accounting affects cost/counters only, not values or a detailed hardware pipeline.
+### 2.5 Determinism and limitations
 
-## 6. Synchronization
+Current execution is CPU-hosted and single-threaded. Grid execution creates independent block states and runs blocks to completion in ascending linearized block-ID order; there is no inter-block synchronization or general scheduler. Thread-to-warp mapping, timing counters, and occupancy modeling are not provided. Deterministic behavior and error handling are tested through the public execution interfaces.
 
-`BAR.SYNC id` is a block-wide barrier at a dynamic encounter. A fully retired warp no longer participates in future barriers. A warp with some, but not all, lanes retired cannot participate and attempting to reach a barrier in that state is an error. Each remaining live warp must reach the same ID and encounter; partial-warp predication at a barrier is invalid. A warp arrival waits and cannot issue. The barrier releases only after every remaining live warp in the block arrives; all arrivals then advance past it and become ready at release cycle plus barrier cost. Instruction-latency-delayed warps arrive when they issue the barrier. Different IDs/encounters, inconsistent participation, or live warps that terminate or cannot reach the required barrier produce a diagnostic identifying the block, barrier, and waiting/missing warps. Barrier IDs may be reused after release; a per-ID encounter count distinguishes reuse. A block with no live warps completes.
+## 3. Implementation status
 
-## 7. Timing, scheduling, and execution limits
+### Completed and approved
 
-All costs are configurable cycle values; defaults are placeholders: integer ALU 1, float ALU 2, FMA 2, shared memory base 2, global memory base 20, branch 1, barrier 1, and MMA 16. A global instruction adds 4 cycles per distinct segment after the first. Shared memory adds 1 cycle per conflict degree above one. These values are parameters, not constants embedded in execution logic.
+- **Phase 1 — ISA, assembler, and single-warp interpreter:** instruction/register model, 32-lane warp, lexer/parser/program validation, arithmetic, logic, comparisons, predication, termination, and end-to-end execution tests.
+- **Phase 2.1 — Global Memory:** byte-addressable allocations, address conventions, bounded loads/stores, and memory tests.
+- **Phase 2.2 — Memory-Aware Execution:** all five subphases are complete:
+  - **2.2.1:** lane-specific effective addresses.
+  - **2.2.2:** loads across active lanes.
+  - **2.2.3:** stores across active lanes.
+  - **2.2.4:** inactive and predicated-off lane handling.
+  - **2.2.5:** warp-level memory tests and failure atomicity.
+- **Phase 2.3 — Shared Memory:** block-local `SharedMemory` instances, LDS/STS, and basic cross-warp communication are implemented. Tests verify that independent instances are isolated.
+- **Phase 2.4 — Synchronization:** block-level barriers, `BAR.SYNC`, release, and deadlock/error handling.
+- **Phase 2.6 — Grid and Block Execution:** launch geometry and indexing, deterministic multi-warp block execution, and deterministic multi-block grid execution are implemented. Blocks own independent shared-memory and synchronization state while borrowing one caller-owned global-memory object.
 
-Each warp has `ready_cycle`. An instruction issued at cycle `c` makes a non-barrier warp ready at `c + max(1, base_cost + access_penalty)`. Each SM has one issue slot per cycle. At each cycle, SMs are processed in ascending SM ID; each independently chooses one eligible resident warp by round-robin block-local warp ID, starting after that SM's prior choice. No SM can issue more than once in a cycle. This defines same-cycle global ordering, including deterministic ordering of functional memory effects, and is independent of host container iteration order. The host implementation remains single-threaded. When no warp is ready now, advance to the next event cycle with a ready warp or barrier release; cycles advance monotonically.
+No Rust validation harness or CUDA reference source is present in the repository.
 
-Warp-cycle stall counters count resident live warp cycles that do not issue, at most one reason per warp per cycle. Assign the reason by this precedence: barrier wait; memory wait for a pending global/shared instruction; instruction latency wait for a non-memory instruction; otherwise no warp stall (the warp is eligible). These are disjoint per-warp counters and can sum to more than elapsed kernel cycles because multiple warps stall concurrently. Aggregate stall cycles are their sum. Idle SM cycles are counted separately as SM cycles in which no warp issues; idle cycles are not added to warp stall counters. Memory waits are separated into global and shared memory. Barrier waiting takes precedence even if a warp's last operation also had latency.
+### Partially complete
 
-Configurable safety limits are a maximum total warp-instruction issue count and maximum elapsed simulated cycles. Defaults are 100,000,000 issues and 1,000,000,000 cycles; either can be overridden by CLI/configuration. The issue count increments for every issued warp instruction, including predicated-false instructions. If either limit would be exceeded before all blocks complete, stop deterministically and report a limit-exceeded error with the limit, cycle, issue count, and active block/warp states; do not return partial statistics as a successful result.
+- **Phase 2.5 — Control Flow:** basic branches, divergent path switching, and simplified reconvergence are complete and approved. Nested or otherwise unsupported divergent control flow remains outside the model.
 
-## 8. Tensor-tile MMA
+The simplified divergence behavior and its unsupported nested-control-flow boundary are described in §2.4.
 
-Syntax is `MMA.M16N16K16 d, a, b`; each operand is a base GPR. Each lane holds eight consecutive binary32 values beginning at that base, so every operand requires registers `[base, base+7]` with `base+7 <= 31`. The D, A and B spans must be pairwise disjoint. A span outside `r0`–`r31` or any overlap is a validation/runtime error. For row-major element index `i` in a 256-value tile, lane `i mod 32` holds slot `floor(i/32)` in its operand register span. Thus each of A, B and accumulator D is a 16×16 row-major tile; semantics are `D = D + A×B`.
+### Remaining roadmap
 
-The instruction must be unpredicated, all 32 lanes active, and all lanes at the same warp PC; otherwise it is an error. Each output accumulates in binary32 in increasing K order with one fused multiply-add per term. Cost is one configurable MMA cost per warp instruction; operations count 2×16×16×16 FLOPs. This is a conceptual educational operation, not a Tensor Core emulator: formats, fragments, throughput, pipelining and NVIDIA accuracy are not modeled.
+#### Phase 2 — Memory and Control Flow
 
-## 9. Statistics
+**2.5 Control Flow — current boundary**
 
-Counters are per kernel launch and aggregate all SMs/blocks unless their definition states otherwise. Text and JSON output use identical values.
+- Preserve the established `BRA`/`JMP` behavior and retired-lane invariants.
+- Nested divergence and unsupported barrier/control-flow combinations remain rejected.
 
-| Statistic | Unit and calculation |
-|---|---|
-| Total simulated cycles | elapsed global cycles from cycle 0 through completion of the final block; includes idle SM cycles while work remains |
-| Instructions issued | warp instruction issues, including predicated-false instructions; each issue consumes one SM slot |
-| Issue slot utilization | total issues / (SM count × total simulated cycles); zero if duration is zero |
-| Divergent branches | `BRA` issues whose taken and deferred masks are both nonempty |
-| Average active threads per warp | sum of active-mask lane counts at issue / instruction issues; zero if none |
-| Global requests | lane accesses, once per participating lane access |
-| Global segments | distinct 128-byte segments per warp memory instruction, summed across instructions (§5) |
-| Coalescing efficiency | useful bytes from participating lanes / (128 × global segments); 1 if no segments |
-| Shared bank conflicts | sum of `max(0, degree−1)` per shared warp instruction (§5) |
-| Stall cycles by reason | warp-cycle counts as defined in §7; disjoint across reasons, may exceed elapsed cycles in aggregate |
-| Idle SM cycles | SM-cycle count with no issue; separate from warp stalls |
-| Aggregate stall cycles | sum of instruction-latency, global-memory, shared-memory, and barrier warp-cycle counts |
-| Achieved occupancy | `sum_c R(c) / (duration × SM_count × max_resident_warps_per_SM)` for cycles `c=0..duration−1`, where `R(c)` is total resident live warps across all SMs; also report peak fraction `max_c R(c)/(SM_count × max_resident_warps_per_SM)` |
-| Bytes moved | bytes successfully loaded/stored by participating lanes, global and shared separately; repeated lane accesses count repeatedly |
-| Operations executed | one per participating-lane integer/float arithmetic or compare; FMA counts 2; MMA counts 8192 FLOPs per warp instruction; memory/control count 0 |
+**2.6 Grid and Block Execution — current boundary**
 
-For zero-duration simulations, achieved and peak occupancy are both zero. For instruction-specific counters, effects, requests, useful bytes and operations use participating lanes; the active-thread average uses active-mask lanes at issue. Predicated-false ordinary instructions still issue as specified in §2.1.
+- Grid blocks execute serially in ascending x-fastest linearized block-ID order.
+- There is no inter-block barrier, host multithreading, scheduler, timing, or occupancy model.
 
-## 10. Kernel launch and SM model
+#### Phase 3 — Performance Counters and Timing — planned
 
-Launch dimensions `--grid X,Y[,Z]` and `--block X,Y[,Z]` are positive integers; omitted trailing dimensions are 1. Block thread count must be divisible by 32. Thread/warp counts are the dimension product and thread count divided by 32. For block dimensions `(NTID.X,NTID.Y,NTID.Z)`, coordinates map to `threadIndex = x + y * NTID.X + z * NTID.X * NTID.Y` (X fastest); `WARPID=floor(threadIndex/32)` and `LANEID=threadIndex mod 32`. `TID.X/Y/Z` report the original `(x,y,z)` coordinates. Block IDs flatten X fastest, then Y, then Z; special registers follow these dimensions.
+Collect instruction and lane execution counts, warp active-lane utilization, global-memory instructions/bytes/transactions and coalescing efficiency, shared-memory accesses and bank conflicts/conflict rate, divergence statistics, simplified simulated cycles, and derived execution statistics.
 
-`registers_per_thread` is derived from the largest GPR index referenced anywhere in the parsed program, plus one; a program with no GPR references uses zero. For MMA, every register in each base-plus-seven span is considered referenced. A launch binding must name a valid referenced GPR (`r0`–`r31`), and each GPR may have at most one binding; invalid, duplicate, or unreferenced-register bindings are launch errors. A valid binding initializes that register to the allocation's 32-bit base in every thread and does not otherwise alter the derived register count. There is no register allocator or launch override. Per-block register allocation is `threads × registers_per_thread`, rounded up to the configurable allocation granularity (default 256 registers). Shared-memory allocation is requested bytes rounded up to 256 bytes.
+Definitions and counting rules must be explicit:
 
-Default SM limits are 64 resident warps, 16 resident blocks, 65,536 32-bit registers and 98,304 shared-memory bytes; a kernel has a configurable SM count. Each SM's total register and shared-memory capacities are also the per-block ceilings; a candidate whose rounded use exceeds either ceiling fails launch. Maximum resident blocks is the minimum of floor(capacity/use) over nonzero per-block resource uses, additionally bounded by block and warp limits. A zero-use resource imposes no constraint. If every use is zero, block and warp limits still bound residency. Occupancy is resident warps divided by maximum resident warps. No block is partially resident.
+- Count warp instruction issues separately from lane participation. Report active lanes and participating lanes distinctly; predication can make them differ. Lane execution counts use participating lanes. Warp active-lane utilization is the sum of active lanes at issued warp instructions divided by 32 times the number of issued warp instructions; zero issues produce 0% utilization.
+- Define global transactions using a fixed 128-byte segment baseline: count each distinct segment touched by one warp memory instruction, including both segments when an access crosses a boundary. Count accessed bytes as the sum of participating lane request widths. Coalescing efficiency is the number of distinct requested byte addresses divided by 128 times the segment count; with no requests, report zero bytes, zero segments, and N/A efficiency.
+- Model shared memory as 32 banks, with bank index `(byteAddress / 4) % 32`. Multiple readers of the same word broadcast and count as one bank request; distinct words mapping to the same bank conflict. Count stores by distinct `(lane, word)` requests. For each warp instruction, conflict degree is the maximum bank request count; conflict count adds `max(0, degree - 1)`. Conflict rate is the aggregate conflict count divided by aggregate bank requests over the same reporting interval; zero requests produce 0% conflict rate.
+- Define divergence counters in terms of mixed branch encounters, lane counts on each path, path switches, and reconvergences. Any derived rate must state its numerator, denominator, and zero-denominator behavior.
+- Label cycles and any derived throughput as simulator estimates, not measured GPU results.
 
-Assign blocks in flattened ID order to the lowest-numbered SM with capacity; after a block completes, assign the next block there. Multiple SMs advance on one global cycle timeline using the ordering in §7. Kernel completion is when all blocks' warps have no live lanes and no barrier remains pending. No progress with unfinished work is a deadlock error with block/warp state.
+#### Phase 4 — Simplified SM and Occupancy — planned
 
-Representative eventual CLI:
+- Model SM resources and a basic deterministic warp scheduler.
+- Track ready and stalled warps and provide simplified latency hiding.
+- Estimate whole resident blocks per SM from configured warp, block, register, and shared-memory limits; do not partially admit blocks. Active warps are resident blocks times warps per block. Estimate occupancy as active warps divided by the configured maximum resident warp slots. Document resource assumptions, allocation rounding, formulas, and denominators with the reported values.
+- Report ready/stalled warp statistics where supported by the simplified scheduler.
 
-```text
-./simtlab run kernels/vector_add.asm --grid 1,1 --block 32,1
-./simtlab run kernels/vector_add.asm --grid 64,1 --block 256,1 --format json
-```
+This is an educational scheduling model, not detailed hardware scheduling.
 
-The eventual CLI exposes grid, block, allocations and host copies, allocation-base-to-GPR bindings, shared-memory bytes, SM configuration, cost overrides, output format, and execution limits. Exact option spellings beyond the examples are implementation details.
+#### Phase 5 — Representative AI Workloads — planned
 
-## 11. Errors and limitations
+- Vector addition and element-wise multiplication.
+- Warp/block reduction.
+- Tiled matrix multiplication using shared memory.
+- Simplified MMA execution.
+- Correctness results and workload statistics, including elements processed and execution statistics; report elements per simulated cycle only where meaningful.
 
-Parsing/execution errors include source location and, where applicable, block/warp/lane. Unknown instructions, invalid operand forms/registers/labels, unsupported operations, invalid control flow or reconvergence, address overflow, out-of-bounds access, barrier misuse/deadlock, stack overflow, resource exhaustion and execution-limit exhaustion are errors. Do not silently substitute values or skip invalid active lanes. Non-finite floats follow IEEE-754; division is absent. Overlapping writes have deterministic lane/SM order for reproducibility but are not validated as race-free. The simulator is not intended to predict real hardware performance without later calibration.
+Workload metrics must identify their input/output basis. Throughput derived from simulated cycles is a simulator estimate.
 
-## 12. Architecture invariants
+#### Phase 6 — Rust Validation and CUDA References — planned
 
-1. Warp size is exactly 32; every block contains an integer number of warps.
-2. Shared memory is private to a block; global memory is shared across blocks and bounded by 4 GiB.
-3. Memory addresses and GPRs are 32-bit; checked address arithmetic cannot wrap.
-4. Predication intersects the active mask; retired lanes never reactivate.
-5. Saved reconvergence masks exclude retired lanes; nested entries are LIFO.
-6. Every remaining live warp participates in the same block barrier encounter; fully retired warps do not.
-7. Stalled warps do not prevent other ready resident warps from issuing.
-8. Occupancy respects every configured SM resource and block/warp limit.
-9. All costs are configurable placeholders; simulation and counter aggregation are deterministic.
-10. Functional memory behavior is distinct from performance accounting.
-11. MMA requires uniform full-warp execution and makes no tensor-core accuracy claim.
-12. Execution limits terminate unfinished simulations with diagnostics, never successful partial results.
+**6.1 Rust validation harness**
+
+- Build a small Rust workload/validation tool.
+- Invoke SimtLab through its CLI and JSON output.
+- Compare results with independent calculations and automate a small reproducible test set.
+
+**6.2 CUDA reference kernels**
+
+- Implement CUDA vector addition and one additional reference workload, preferably reduction.
+- Run and benchmark the references on remote NVIDIA hardware.
+- Record hardware, software, and benchmark configuration.
+
+**6.3 Comparison**
+
+- Compare numerical correctness, broad performance trends, and memory-access behavior.
+- Explain differences between the simplified simulator and real GPU execution.
+
+CUDA references are independent programs, not a local CUDA runtime requirement or a CUDA-compatible simulator interface. Rust is a small validation harness, not a replacement for the C++ simulator.
+
+#### Phase 7 — Documentation and Release — planned
+
+- Document architecture, execution semantics, memory, scheduling, occupancy, and model assumptions/limitations.
+- Document Rust/CUDA validation methodology.
+- Include representative workloads, statistics, and benchmark results, clearly distinguishing modeled estimates from remote hardware measurements.
+- Verify a clean build and full test suite and prepare the final release.
+
+## 4. Scope and non-goals
+
+SimtLab remains a CPU-executed educational simulator with simplified functional and performance models. It is not cycle-accurate NVIDIA emulation and does not provide CUDA runtime compatibility or general PTX/SASS support. CUDA kernels are independent reference implementations for remote NVIDIA hardware; Rust provides independent validation.
+
+The revised project does not include:
+
+- Detailed cache, DRAM, or interconnect simulation.
+- Multi-GPU support or advanced scheduling policies.
+- Extensive performance visualization.
+- Roofline analysis or extensive NVIDIA T4 calibration/held-out prediction experiments.
+- Multiple GPU architecture models or detailed hardware-cycle reproduction.
+- A large CUDA kernel collection, general-purpose CUDA compatibility, attention, or layer normalization.
+
+The project focuses on a few representative workloads. Timing, scheduling, occupancy, and performance results are simplified estimates and must not be presented as real GPU measurements.
