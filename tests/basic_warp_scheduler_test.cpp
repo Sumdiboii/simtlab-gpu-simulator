@@ -1,4 +1,5 @@
 #include <simtlab/isa/basic_warp_scheduler.hpp>
+#include <simtlab/isa/warp_readiness_tracker.hpp>
 
 #include <array>
 #include <iostream>
@@ -114,6 +115,86 @@ bool selectedIdsRemainInRange()
     return true;
 }
 
+bool trackerReadinessControlsSelection()
+{
+    BasicWarpScheduler scheduler(4);
+    simtlab::WarpReadinessTracker readiness(4);
+    const auto first = scheduler.select(readiness);
+
+    readiness.markStalled(1);
+    readiness.markStalled(2);
+    const auto second = scheduler.select(readiness);
+
+    return check(first.has_value() && *first == 0,
+                 "tracker did not select the initial ready warp")
+        && check(second.has_value() && *second == 3,
+                 "stalled tracker warp was not skipped")
+        && check(*second < scheduler.residentWarpCount(),
+                 "tracker selected an out-of-range warp");
+}
+
+bool trackerRoundRobinReflectsChanges()
+{
+    BasicWarpScheduler scheduler(4);
+    simtlab::WarpReadinessTracker readiness(4);
+    readiness.markStalled(0);
+    readiness.markStalled(2);
+
+    const auto first = scheduler.select(readiness);
+    readiness.markReady(2);
+    const auto second = scheduler.select(readiness);
+    readiness.markStalled(2);
+    readiness.markStalled(1);
+    readiness.markStalled(3);
+    const auto none = scheduler.select(readiness);
+    readiness.markReady(2);
+    const auto resumed = scheduler.select(readiness);
+
+    return check(first.has_value() && *first == 1,
+                 "tracker round-robin first selection was wrong")
+        && check(second.has_value() && *second == 2,
+                 "readiness change was not reflected")
+        && check(!none.has_value(),
+                 "scheduler selected while every warp was stalled")
+        && check(resumed.has_value() && *resumed == 2,
+                 "selection did not resume after readiness changed");
+}
+
+bool trackerNoSelectionPreservesCursor()
+{
+    BasicWarpScheduler scheduler(3);
+    simtlab::WarpReadinessTracker readiness(3);
+    const auto first = scheduler.select(readiness);
+    readiness.markStalled(0);
+    readiness.markStalled(1);
+    readiness.markStalled(2);
+    const auto none = scheduler.select(readiness);
+    readiness.markReady(1);
+    const auto after_none = scheduler.select(readiness);
+
+    return check(first.has_value() && *first == 0,
+                 "cursor setup selection was wrong")
+        && check(!none.has_value(), "stalled tracker produced a selection")
+        && check(after_none.has_value() && *after_none == 1,
+                 "no-selection did not preserve the cursor");
+}
+
+bool rejectsMismatchedTracker()
+{
+    BasicWarpScheduler scheduler(2);
+    simtlab::WarpReadinessTracker readiness(3);
+    bool rejected = false;
+    try
+    {
+        (void)scheduler.select(readiness);
+    }
+    catch (const std::invalid_argument&)
+    {
+        rejected = true;
+    }
+    return check(rejected, "mismatched readiness tracker was accepted");
+}
+
 } // namespace
 
 int main()
@@ -124,6 +205,10 @@ int main()
             && noSelectionLeavesCursorUnchanged()
             && rejectsInvalidConstructionAndReadiness()
             && selectedIdsRemainInRange()
+            && trackerReadinessControlsSelection()
+            && trackerRoundRobinReflectsChanges()
+            && trackerNoSelectionPreservesCursor()
+            && rejectsMismatchedTracker()
         ? 0
         : 1;
 }

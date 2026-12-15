@@ -144,7 +144,7 @@ The derived divergence rate is `divergentBranches / conditionalBranchInstruction
 
 The derived metrics are exposed through `PerformanceStats` accessors. No separate text, JSON, CLI, or reporting subsystem is introduced.
 
-#### Phase 4 — Simplified SM and Occupancy — planned
+#### Phase 4 — Simplified SM and Occupancy — complete
 
 **Phase 4.1 — Simplified SM Resource Model:** implemented as a standalone `SmResourceLimits` value type for one simplified SM. It represents maximum resident blocks, maximum resident warps, maximum resident threads, total register capacity as a count of 32-bit register words, and total shared-memory capacity in bytes. All limits must be positive. The default values are `8` blocks, `16` warps, `512` threads, `32768` 32-bit register words, and `16384` bytes of shared memory; these are illustrative simulator configuration values, not hardware specifications.
 
@@ -166,9 +166,11 @@ The scheduler owns only its resident-warp count and round-robin cursor; it does 
 
 The tracker reports ready and stalled warp counts, maintaining `readyWarpCount + stalledWarpCount = residentWarpCount`. It does not model stall reasons, durations, wake-up times, latency hiding, scheduling policies, or execution-driven transitions.
 
-Phase 4.6 and later work remains planned:
+**Phase 4.6 — Simplified Latency Hiding:** implemented through the `BasicWarpScheduler` overload that accepts caller-maintained `WarpReadinessTracker` state. Stalled warps are skipped while ready resident warps remain selectable. If all resident warps are stalled, selection returns no warp and the round-robin cursor is unchanged. Readiness changes made by the caller are reflected by subsequent selections.
 
-- Report ready/stalled warp statistics where supported by the simplified scheduler.
+This is a simplified demonstration of latency hiding, not a model of actual hardware latency. It does not model stall durations, wake-up times, automatic stall detection, memory or dependency stall reasons, cycle-accurate behavior, or hardware-specific scheduling.
+
+Phase 4 is complete through the six approved subphases, 4.1 through 4.6.
 
 This is an educational scheduling model, not detailed hardware scheduling.
 

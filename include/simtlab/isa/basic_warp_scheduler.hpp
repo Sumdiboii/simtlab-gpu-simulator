@@ -1,7 +1,9 @@
 #pragma once
 
-#include <cstdint>
+#include <simtlab/isa/warp_readiness_tracker.hpp>
+
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -40,6 +42,29 @@ public:
                     (static_cast<std::uint64_t>(selected) + 1)
                     % resident_warp_count_);
                 return selected;
+            }
+        }
+
+        return std::nullopt;
+    }
+
+    std::optional<WarpId> select(const WarpReadinessTracker& readiness)
+    {
+        if (readiness.residentWarpCount() != resident_warp_count_)
+            throw std::invalid_argument(
+                "readiness tracker size must match resident warp count");
+
+        for (WarpId offset = 0; offset < resident_warp_count_; ++offset)
+        {
+            const std::uint64_t candidate =
+                (static_cast<std::uint64_t>(next_warp_) + offset)
+                % resident_warp_count_;
+            const WarpId candidate_id = static_cast<WarpId>(candidate);
+            if (readiness.isReady(candidate_id))
+            {
+                next_warp_ = static_cast<WarpId>(
+                    (candidate + 1) % resident_warp_count_);
+                return candidate_id;
             }
         }
 
