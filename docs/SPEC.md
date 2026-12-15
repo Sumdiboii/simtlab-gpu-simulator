@@ -150,6 +150,10 @@ The derived metrics are exposed through `PerformanceStats` accessors. No separat
 
 Phase 4.1 only defines and validates caller-provided resource limits. It does not allocate resources, calculate occupancy, track residency, schedule warps, or integrate with block/grid execution.
 
+**Phase 4.2 — Register and Shared-Memory Resource Accounting:** implemented as a standalone `SmBlockResourceUsage` value type. For a block with `threadsPerBlock` threads, `warpsRequired` is `ceil(threadsPerBlock / 32)`, using the existing 32-lane warp width. `registersPerThread` is a caller-provided count of 32-bit register words, and `registerDemand` is `registersPerThread * threadsPerBlock` 32-bit register words. `sharedMemoryBytes` is the caller-provided shared-memory demand in bytes. Thread count must be positive; zero registers per thread and zero shared-memory demand are valid. Register-demand multiplication is checked for 64-bit overflow.
+
+Phase 4.2 only describes per-block demand. It does not allocate, reserve, release, or track resources; calculate occupancy; apply allocation granularity; or change block/grid execution.
+
 The remaining Phase 4 work is planned:
 
 - Model SM resources and a basic deterministic warp scheduler.
