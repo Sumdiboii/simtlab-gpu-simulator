@@ -162,9 +162,12 @@ The estimate derives `activeBlocks = residentBlocks`, `activeWarps = residentBlo
 
 The scheduler owns only its resident-warp count and round-robin cursor; it does not own or update readiness state. If no warp is ready, it returns no selection and leaves the cursor unchanged. Successful selection advances the cursor to the position after the selected warp. The scheduler is standalone and does not integrate with instruction execution, blocks, grids, resource allocation, or latency accounting.
 
-Phase 4.5 and later work remains planned:
+**Phase 4.5 — Ready/Stalled Warp Tracking:** implemented as a standalone `WarpReadinessTracker` with exactly two states, `Ready` and `Stalled`. All resident warps initially start in the `Ready` state. State changes are explicitly caller-driven through `markReady` and `markStalled`; the tracker does not detect stalls automatically or integrate with execution.
 
-- Track ready and stalled warps and provide simplified latency hiding.
+The tracker reports ready and stalled warp counts, maintaining `readyWarpCount + stalledWarpCount = residentWarpCount`. It does not model stall reasons, durations, wake-up times, latency hiding, scheduling policies, or execution-driven transitions.
+
+Phase 4.6 and later work remains planned:
+
 - Report ready/stalled warp statistics where supported by the simplified scheduler.
 
 This is an educational scheduling model, not detailed hardware scheduling.
