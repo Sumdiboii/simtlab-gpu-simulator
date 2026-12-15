@@ -154,7 +154,11 @@ Phase 4.1 only defines and validates caller-provided resource limits. It does no
 
 Phase 4.2 only describes per-block demand. It does not allocate, reserve, release, or track resources; calculate occupancy; apply allocation granularity; or change block/grid execution.
 
-The remaining Phase 4 work is planned:
+**Phase 4.3 — Simplified SM Occupancy Estimation:** implemented as a standalone `SmOccupancy` calculation over one `SmResourceLimits` value and one `SmBlockResourceUsage` value. It assumes all blocks have identical resource requirements and admits only complete blocks. Resident blocks are the minimum of `maxResidentBlocks`, `floor(maxResidentWarps / warpsRequired)`, `floor(maxResidentThreads / threadsPerBlock)`, `floor(registerCapacity / registerDemand)`, and `floor(sharedMemoryCapacity / sharedMemoryBytes)`. Zero register demand and zero shared-memory demand do not constrain residency. A block that exceeds any applicable capacity cannot reside.
+
+The estimate derives `activeBlocks = residentBlocks`, `activeWarps = residentBlocks * warpsRequired`, and `occupancyPercent = activeWarps / maxResidentWarps * 100`; zero resident blocks reports zero occupancy. The denominator is the configured maximum resident warp count. No register-allocation granularity or shared-memory allocation rounding is modeled, and the type does not reserve, release, or dynamically track resources. This is a simplified simulator estimate, not an exact hardware occupancy prediction.
+
+Phase 4.4 and later work remains planned:
 
 - Model SM resources and a basic deterministic warp scheduler.
 - Track ready and stalled warps and provide simplified latency hiding.
