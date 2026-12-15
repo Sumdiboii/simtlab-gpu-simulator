@@ -158,11 +158,13 @@ Phase 4.2 only describes per-block demand. It does not allocate, reserve, releas
 
 The estimate derives `activeBlocks = residentBlocks`, `activeWarps = residentBlocks * warpsRequired`, and `occupancyPercent = activeWarps / maxResidentWarps * 100`; zero resident blocks reports zero occupancy. The denominator is the configured maximum resident warp count. No register-allocation granularity or shared-memory allocation rounding is modeled, and the type does not reserve, release, or dynamically track resources. This is a simplified simulator estimate, not an exact hardware occupancy prediction.
 
-Phase 4.4 and later work remains planned:
+**Phase 4.4 — Basic Deterministic Warp Scheduler:** implemented as a standalone `BasicWarpScheduler`. It uses round-robin selection over a positive configured resident-warp range. Each selection receives exactly one caller-owned readiness value per resident warp, selects only a ready warp, searches from the position immediately after the previous successful selection, and wraps at the end of the range. The first search starts at warp `0`.
 
-- Model SM resources and a basic deterministic warp scheduler.
+The scheduler owns only its resident-warp count and round-robin cursor; it does not own or update readiness state. If no warp is ready, it returns no selection and leaves the cursor unchanged. Successful selection advances the cursor to the position after the selected warp. The scheduler is standalone and does not integrate with instruction execution, blocks, grids, resource allocation, or latency accounting.
+
+Phase 4.5 and later work remains planned:
+
 - Track ready and stalled warps and provide simplified latency hiding.
-- Estimate whole resident blocks per SM from configured warp, block, register, and shared-memory limits; do not partially admit blocks. Active warps are resident blocks times warps per block. Estimate occupancy as active warps divided by the configured maximum resident warp slots. Document resource assumptions, allocation rounding, formulas, and denominators with the reported values.
 - Report ready/stalled warp statistics where supported by the simplified scheduler.
 
 This is an educational scheduling model, not detailed hardware scheduling.
