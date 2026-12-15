@@ -144,12 +144,33 @@ The derived divergence rate is `divergentBranches / conditionalBranchInstruction
 
 The derived metrics are exposed through `PerformanceStats` accessors. No separate text, JSON, CLI, or reporting subsystem is introduced.
 
-#### Phase 4 — Simplified SM and Occupancy — planned
+#### Phase 4 — Simplified SM and Occupancy — complete
 
-- Model SM resources and a basic deterministic warp scheduler.
-- Track ready and stalled warps and provide simplified latency hiding.
-- Estimate whole resident blocks per SM from configured warp, block, register, and shared-memory limits; do not partially admit blocks. Active warps are resident blocks times warps per block. Estimate occupancy as active warps divided by the configured maximum resident warp slots. Document resource assumptions, allocation rounding, formulas, and denominators with the reported values.
-- Report ready/stalled warp statistics where supported by the simplified scheduler.
+**Phase 4.1 — Simplified SM Resource Model:** implemented as a standalone `SmResourceLimits` value type for one simplified SM. It represents maximum resident blocks, maximum resident warps, maximum resident threads, total register capacity as a count of 32-bit register words, and total shared-memory capacity in bytes. All limits must be positive. The default values are `8` blocks, `16` warps, `512` threads, `32768` 32-bit register words, and `16384` bytes of shared memory; these are illustrative simulator configuration values, not hardware specifications.
+
+Phase 4.1 only defines and validates caller-provided resource limits. It does not allocate resources, calculate occupancy, track residency, schedule warps, or integrate with block/grid execution.
+
+**Phase 4.2 — Register and Shared-Memory Resource Accounting:** implemented as a standalone `SmBlockResourceUsage` value type. For a block with `threadsPerBlock` threads, `warpsRequired` is `ceil(threadsPerBlock / 32)`, using the existing 32-lane warp width. `registersPerThread` is a caller-provided count of 32-bit register words, and `registerDemand` is `registersPerThread * threadsPerBlock` 32-bit register words. `sharedMemoryBytes` is the caller-provided shared-memory demand in bytes. Thread count must be positive; zero registers per thread and zero shared-memory demand are valid. Register-demand multiplication is checked for 64-bit overflow.
+
+Phase 4.2 only describes per-block demand. It does not allocate, reserve, release, or track resources; calculate occupancy; apply allocation granularity; or change block/grid execution.
+
+**Phase 4.3 — Simplified SM Occupancy Estimation:** implemented as a standalone `SmOccupancy` calculation over one `SmResourceLimits` value and one `SmBlockResourceUsage` value. It assumes all blocks have identical resource requirements and admits only complete blocks. Resident blocks are the minimum of `maxResidentBlocks`, `floor(maxResidentWarps / warpsRequired)`, `floor(maxResidentThreads / threadsPerBlock)`, `floor(registerCapacity / registerDemand)`, and `floor(sharedMemoryCapacity / sharedMemoryBytes)`. Zero register demand and zero shared-memory demand do not constrain residency. A block that exceeds any applicable capacity cannot reside.
+
+The estimate derives `activeBlocks = residentBlocks`, `activeWarps = residentBlocks * warpsRequired`, and `occupancyPercent = activeWarps / maxResidentWarps * 100`; zero resident blocks reports zero occupancy. The denominator is the configured maximum resident warp count. No register-allocation granularity or shared-memory allocation rounding is modeled, and the type does not reserve, release, or dynamically track resources. This is a simplified simulator estimate, not an exact hardware occupancy prediction.
+
+**Phase 4.4 — Basic Deterministic Warp Scheduler:** implemented as a standalone `BasicWarpScheduler`. It uses round-robin selection over a positive configured resident-warp range. Each selection receives exactly one caller-owned readiness value per resident warp, selects only a ready warp, searches from the position immediately after the previous successful selection, and wraps at the end of the range. The first search starts at warp `0`.
+
+The scheduler owns only its resident-warp count and round-robin cursor; it does not own or update readiness state. If no warp is ready, it returns no selection and leaves the cursor unchanged. Successful selection advances the cursor to the position after the selected warp. The scheduler is standalone and does not integrate with instruction execution, blocks, grids, resource allocation, or latency accounting.
+
+**Phase 4.5 — Ready/Stalled Warp Tracking:** implemented as a standalone `WarpReadinessTracker` with exactly two states, `Ready` and `Stalled`. All resident warps initially start in the `Ready` state. State changes are explicitly caller-driven through `markReady` and `markStalled`; the tracker does not detect stalls automatically or integrate with execution.
+
+The tracker reports ready and stalled warp counts, maintaining `readyWarpCount + stalledWarpCount = residentWarpCount`. It does not model stall reasons, durations, wake-up times, latency hiding, scheduling policies, or execution-driven transitions.
+
+**Phase 4.6 — Simplified Latency Hiding:** implemented through the `BasicWarpScheduler` overload that accepts caller-maintained `WarpReadinessTracker` state. Stalled warps are skipped while ready resident warps remain selectable. If all resident warps are stalled, selection returns no warp and the round-robin cursor is unchanged. Readiness changes made by the caller are reflected by subsequent selections.
+
+This is a simplified demonstration of latency hiding, not a model of actual hardware latency. It does not model stall durations, wake-up times, automatic stall detection, memory or dependency stall reasons, cycle-accurate behavior, or hardware-specific scheduling.
+
+Phase 4 is complete through the six approved subphases, 4.1 through 4.6.
 
 This is an educational scheduling model, not detailed hardware scheduling.
 
