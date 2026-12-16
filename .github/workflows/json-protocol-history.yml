@@ -1,0 +1,44 @@
+name: JSON protocol history validation
+
+on:
+  push:
+    branches:
+      - feat/rust-cuda-validation
+    paths:
+      - .github/workflows/json-protocol-history.yml
+      - CMakeLists.txt
+      - include/simtlab/cli_json.hpp
+      - src/cli_json.cpp
+      - tests/cli_json_test.cpp
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    name: ${{ matrix.commit.label }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        commit:
+          - label: "JSON protocol foundation (7865c02)"
+            sha: 7865c025c75e067ac3cda52ed077c4f49f73d6e6
+          - label: "JSON request validation (216018c)"
+            sha: 216018c7754ae17c89f4a25c2d846b0989857f2b
+
+    steps:
+      - name: Check out commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.commit.sha }}
+
+      - name: Install RapidJSON
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y rapidjson-dev
+
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
