@@ -184,9 +184,12 @@ The workloads use `TID.X`, `CTAID.X`, and `NTID.X` to derive a grid-wide element
 
 Partial final warps and input positions beyond the requested length contribute zero without issuing out-of-bounds global loads. The workload supports multiple warps and blocks, including non-power-of-two input lengths and a non-power-of-two block size, with one output sum per block. The implementation is a representative functional workload, not a general reduction framework; block reductions are limited to the tested single-level scheme of at most 32 warps per block and use no warp shuffle, atomics, or additional hierarchy.
 
-Phase 5.3–5.5 remain planned:
+**Phase 5.3 — Tiled Matrix Multiplication:** implemented as a focused 8×8 tiled workload using 32-bit unsigned integer elements, two 8×8 shared-memory tiles, and existing global-memory, shared-memory, and barrier instructions. Each 8×8 block contains two warps; boundary loads contribute zero and boundary output stores are suppressed while all warps follow the same barrier sequence.
 
-- Tiled matrix multiplication using shared memory.
+This is functional shared-memory tiling, not hardware-accurate GPU performance modeling or Tensor Core emulation. Arithmetic uses 32-bit unsigned simulator semantics and the workload is fixed rather than a general matrix or kernel framework.
+
+Phase 5.4–5.5 remain planned:
+
 - Simplified MMA execution.
 - Correctness results and workload statistics, including elements processed and execution statistics; report elements per simulated cycle only where meaningful.
 
