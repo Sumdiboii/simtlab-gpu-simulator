@@ -174,9 +174,14 @@ Phase 4 is complete through the six approved subphases, 4.1 through 4.6.
 
 This is an educational scheduling model, not detailed hardware scheduling.
 
-#### Phase 5 — Representative AI Workloads — planned
+#### Phase 5 — Representative AI Workloads — in progress
 
-- Vector addition and element-wise multiplication.
+**Phase 5.1 — Vector Workloads:** implemented as focused programs executed through the existing grid, block, warp, global-memory, and performance-statistics interfaces. Vector addition computes `C[i] = A[i] + B[i]`, and element-wise multiplication computes `C[i] = A[i] * B[i]` using 32-bit unsigned integer values stored in 4-byte little-endian global-memory elements.
+
+The workloads use `TID.X`, `CTAID.X`, and `NTID.X` to derive a grid-wide element index and predicate all memory operations against the input length. They therefore support multiple blocks, multiple warps, and a partial final warp without out-of-bounds accesses. Inputs and outputs are caller-allocated global-memory buffers, and workload statistics use the existing `PerformanceStats` counters and accessors. These are representative functional workloads, not benchmarks or hardware-performance models.
+
+Phase 5.2–5.5 remain planned:
+
 - Warp/block reduction.
 - Tiled matrix multiplication using shared memory.
 - Simplified MMA execution.
