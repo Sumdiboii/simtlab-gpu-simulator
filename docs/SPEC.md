@@ -279,7 +279,7 @@ Invalid JSON, an unknown workload, missing or mismatched fields, invalid dimensi
 }
 ```
 
-An execution or memory failure uses `"code": "execution_error"` and retains the exception text in `message`. The response is the machine-readable result; diagnostics may additionally be written to standard error. Exit status `0` denotes a successful response, `2` an invalid request, and `3` an execution failure, allowing a Rust caller using `std::process::Command` to check the status before parsing stdout and then compare returned values with independent calculations. This contract is proposed documentation only; the current banner-only executable does not yet implement it.
+An execution or memory failure uses `"code": "execution_error"` and retains the exception text in `message`. The response is the machine-readable result; diagnostics may additionally be written to standard error. Exit status `0` denotes a successful response, `2` an invalid request, and `3` an execution failure, allowing a Rust caller using `std::process::Command` to check the status before parsing stdout and then compare returned values with independent calculations. During Phase 6.1.4.3, recognized workloads whose production implementations are not yet connected return `"code": "dispatch_unavailable"` with exit status `4`; this is temporary and does not fabricate a result or statistics object. The executable reads the complete standard input request and emits one newline-terminated JSON response without a startup banner.
 
 **6.2 CUDA reference kernels**
 

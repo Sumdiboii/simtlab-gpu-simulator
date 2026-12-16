@@ -3,6 +3,8 @@
 #include <rapidjson/document.h>
 
 #include <array>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <stdexcept>
 #include <string_view>
 #include <vector>
@@ -170,10 +172,123 @@ bool statisticsResponse()
     return true;
 }
 
+struct ProcessResult
+{
+    int exitCode = -1;
+    std::string output;
+    std::string diagnostics;
+};
+
+ProcessResult runSimulator(const char* executable, std::string_view input)
+{
+    int inputPipe[2] = {-1, -1};
+    int outputPipe[2] = {-1, -1};
+    int errorPipe[2] = {-1, -1};
+    if (pipe(inputPipe) != 0)
+        return {};
+    if (pipe(outputPipe) != 0)
+    {
+        close(inputPipe[0]); close(inputPipe[1]);
+        return {};
+    }
+    if (pipe(errorPipe) != 0)
+    {
+        close(inputPipe[0]); close(inputPipe[1]);
+        close(outputPipe[0]); close(outputPipe[1]);
+        return {};
+    }
+    const auto child = fork();
+    if (child == 0)
+    {
+        if (dup2(inputPipe[0], STDIN_FILENO) == -1) _exit(126);
+        if (dup2(outputPipe[1], STDOUT_FILENO) == -1) _exit(126);
+        if (dup2(errorPipe[1], STDERR_FILENO) == -1) _exit(126);
+        close(inputPipe[0]); close(inputPipe[1]); close(outputPipe[0]); close(outputPipe[1]);
+        close(errorPipe[0]); close(errorPipe[1]);
+        execl(executable, executable, nullptr);
+        _exit(127);
+    }
+    if (child == -1)
+    {
+        close(inputPipe[0]); close(inputPipe[1]);
+        close(outputPipe[0]); close(outputPipe[1]);
+        close(errorPipe[0]); close(errorPipe[1]);
+        return {};
+    }
+    close(inputPipe[0]); close(outputPipe[1]); close(errorPipe[1]);
+    const auto* bytes = input.data();
+    auto remaining = input.size();
+    while (remaining != 0)
+    {
+        const auto written = write(inputPipe[1], bytes, remaining);
+        if (written <= 0) break;
+        bytes += written;
+        remaining -= static_cast<std::size_t>(written);
+    }
+    close(inputPipe[1]);
+    ProcessResult result;
+    char buffer[256];
+    ssize_t count;
+    while ((count = read(outputPipe[0], buffer, sizeof(buffer))) > 0)
+        result.output.append(buffer, static_cast<std::size_t>(count));
+    while ((count = read(errorPipe[0], buffer, sizeof(buffer))) > 0)
+        result.diagnostics.append(buffer, static_cast<std::size_t>(count));
+    close(outputPipe[0]); close(errorPipe[0]);
+    int status = 0;
+    if (waitpid(child, &status, 0) > 0 && WIFEXITED(status)) result.exitCode = WEXITSTATUS(status);
+    return result;
+}
+
+bool responseIs(const ProcessResult& result, int exitCode, const char* errorCode)
+{
+    if (result.exitCode != exitCode || !result.diagnostics.empty() || result.output.empty()
+        || result.output.back() != '\n'
+        || result.output.find('\n') != result.output.size() - 1) return false;
+    rapidjson::Document response;
+    response.Parse(result.output.data(), result.output.size() - 1);
+    if (response.HasParseError() || !response.IsObject() || !response.HasMember("ok")
+        || !response["ok"].IsBool() || response["ok"].GetBool()
+        || !response.HasMember("error") || !response["error"].IsObject()
+        || !response["error"].HasMember("code")
+        || !response["error"]["code"].IsString()) return false;
+    return response["error"]["code"].GetString() == std::string_view(errorCode);
+}
+
+bool executableProtocol(const char* executable)
+{
+    const std::string_view valid = R"({"workload":"vector_add",
+"launch":{"grid":{"x":1,"y":1,"z":1},"block":{"x":2,"y":1,"z":1}},
+"dimensions":{"length":2},"inputs":{"a":[1,2],"b":[3,4]}})";
+    const auto split = runSimulator(executable, valid);
+    if (!responseIs(split, 4, "dispatch_unavailable")) return false;
+
+    const std::array<std::string_view, 4> requests = {
+        valid,
+        R"({"workload":"vector_mul","launch":{"grid":{"x":1,"y":1,"z":1},"block":{"x":2,"y":1,"z":1}},"dimensions":{"length":2},"inputs":{"a":[1,2],"b":[3,4]}})",
+        R"({"workload":"reduction","launch":{"grid":{"x":1,"y":1,"z":1},"block":{"x":2,"y":1,"z":1}},"dimensions":{"length":2},"inputs":{"values":[1,2]}})",
+        R"({"workload":"matrix_mul","launch":{"grid":{"x":1,"y":1,"z":1},"block":{"x":8,"y":8,"z":1}},"dimensions":{"rows":1,"columns":1,"inner":1},"inputs":{"a":[2],"b":[3]}})"};
+    for (std::size_t i = 0; i < requests.size(); ++i)
+    {
+        const auto result = runSimulator(executable, requests[i]);
+        if (!responseIs(result, 4, "dispatch_unavailable")) return false;
+    }
+    for (const auto input : {std::string_view{}, std::string_view("{\"workload\":"),
+                             std::string_view("{\"workload\":\"unknown\"}")})
+    {
+        const auto result = runSimulator(executable, input);
+        if (!responseIs(result, 2, "invalid_request")) return false;
+    }
+    const std::string trailingInput = std::string(valid) + "{}";
+    const auto trailing = runSimulator(executable, trailingInput);
+    return responseIs(trailing, 2, "invalid_request");
+}
+
 } // namespace
 
-int main()
+int main(int argc, char** argv)
 {
-    return validRequests() && requestValidation() && malformedAndEmptyRequests()
-        && basicResponses() && statisticsResponse() ? 0 : 1;
+    const auto protocolTests = validRequests() && requestValidation() && malformedAndEmptyRequests()
+        && basicResponses() && statisticsResponse();
+    if (argc == 1) return protocolTests ? 0 : 1;
+    return protocolTests && executableProtocol(argv[1]) ? 0 : 1;
 }

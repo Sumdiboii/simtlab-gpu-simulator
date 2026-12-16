@@ -26,7 +26,8 @@ struct JsonRequest
 
 JsonRequest parseJsonRequest(std::string_view json);
 std::string serializeSuccessResponse();
-std::string serializeErrorResponse(std::string_view code, std::string_view message);
+std::string serializeErrorResponse(std::string_view code, std::string_view message,
+                                   std::string_view field = {});
 std::string serializeStatistics(const PerformanceStats& stats);
 
 } // namespace simtlab

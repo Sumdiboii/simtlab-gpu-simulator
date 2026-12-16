@@ -1,10 +1,8 @@
-add_test(NAME simtlab_smoke COMMAND simtlab)
-
 add_executable(simtlab_cli_json_test cli_json_test.cpp ${PROJECT_SOURCE_DIR}/src/cli_json.cpp)
 target_compile_features(simtlab_cli_json_test PRIVATE cxx_std_20)
 target_include_directories(simtlab_cli_json_test PRIVATE ${PROJECT_SOURCE_DIR}/include ${RAPIDJSON_INCLUDE_DIR})
 set_target_properties(simtlab_cli_json_test PROPERTIES CXX_EXTENSIONS OFF)
-add_test(NAME simtlab_cli_json_test COMMAND simtlab_cli_json_test)
+add_test(NAME simtlab_cli_json_test COMMAND simtlab_cli_json_test $<TARGET_FILE:simtlab>)
 
 add_executable(simtlab_opcode_test opcode_test.cpp)
 

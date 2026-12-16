@@ -186,7 +186,8 @@ std::string serializeSuccessResponse()
     return buffer.GetString();
 }
 
-std::string serializeErrorResponse(std::string_view code, std::string_view message)
+std::string serializeErrorResponse(std::string_view code, std::string_view message,
+                                   std::string_view field)
 {
     rapidjson::StringBuffer buffer;
     rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
@@ -199,6 +200,11 @@ std::string serializeErrorResponse(std::string_view code, std::string_view messa
     writer.String(code.data(), static_cast<rapidjson::SizeType>(code.size()));
     writer.Key("message");
     writer.String(message.data(), static_cast<rapidjson::SizeType>(message.size()));
+    if (!field.empty())
+    {
+        writer.Key("field");
+        writer.String(field.data(), static_cast<rapidjson::SizeType>(field.size()));
+    }
     writer.EndObject();
     writer.EndObject();
     return buffer.GetString();
