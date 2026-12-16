@@ -208,6 +208,79 @@ Workload metrics must identify their input/output basis. Throughput derived from
 - Invoke SimtLab through its CLI and JSON output.
 - Compare results with independent calculations and automate a small reproducible test set.
 
+The proposed 6.1 contract is intentionally limited to the existing representative workloads. The executable reads one UTF-8 JSON request from standard input and writes exactly one JSON response to standard output. Standard error is reserved for human-readable diagnostics. No arbitrary assembly, internal C++ types, or general-purpose kernel interface is exposed.
+
+The request has this shape:
+
+```json
+{
+  "workload": "vector_add | vector_mul | reduction | matrix_mul",
+  "launch": {
+    "grid": {"x": 1, "y": 1, "z": 1},
+    "block": {"x": 32, "y": 1, "z": 1}
+  },
+  "dimensions": {"length": 1, "rows": 1, "columns": 1, "inner": 1},
+  "inputs": {"a": [1], "b": [2], "values": [3]}
+}
+```
+
+Only the fields relevant to the selected workload are required. Every input array element is an unsigned 32-bit value represented by a JSON integer in the inclusive range 0–4294967295. Vector operations and matrix accumulation use the existing 32-bit unsigned arithmetic, wrapping modulo 2^32. Vector inputs `a` and `b` must have equal `length`; `vector_add` and `vector_mul` return their output in `result.values`. A reduction accepts `values` and returns its per-block partial sums in `result.blockSums`, matching the existing reduction workload rather than adding a second grid-wide reduction. A matrix multiplication uses row-major flattened `a` with `rows * inner` elements and `b` with `inner * columns` elements, and returns row-major output in `result.values` with `rows * columns` elements. Matrix launches use exactly `block = {x: 8, y: 8, z: 1}` and `grid = {x: ceil(columns / 8), y: ceil(rows / 8), z: 1}`. Vector and reduction launches are one-dimensional (`y = z = 1`) with `grid.x = ceil(length / block.x)` so the launch exactly covers the requested input length.
+
+The success response has this shape:
+
+```json
+{
+  "ok": true,
+  "workload": "vector_add",
+  "result": {"values": [3]},
+  "statistics": {
+    "instructionsExecuted": 0,
+    "laneExecutions": 0,
+    "availableLaneOpportunities": 0,
+    "simulatedCycles": 0,
+    "arithmeticInstructions": 0,
+    "comparisonInstructions": 0,
+    "memoryInstructions": 0,
+    "controlFlowInstructions": 0,
+    "synchronizationInstructions": 0,
+    "specialRegisterInstructions": 0,
+    "globalLoadInstructions": 0,
+    "globalStoreInstructions": 0,
+    "globalMemoryBytesRequested": 0,
+    "globalMemorySegmentTransactions": 0,
+    "globalMemoryDistinctRequestedBytes": 0,
+    "globalMemoryIdealSegmentTransactions": 0,
+    "sharedLoadInstructions": 0,
+    "sharedStoreInstructions": 0,
+    "sharedMemoryBankAccesses": 0,
+    "sharedMemoryBankRequests": 0,
+    "sharedMemoryBankConflicts": 0,
+    "sharedMemoryBankConflictRequests": 0,
+    "conditionalBranchInstructions": 0,
+    "uniformTakenBranches": 0,
+    "uniformNotTakenBranches": 0,
+    "divergentBranches": 0,
+    "warpActiveLaneUtilizationPercent": 0.0,
+    "globalMemoryCoalescingEfficiencyPercent": 0.0,
+    "sharedMemoryBankConflictRatePercent": 0.0,
+    "branchDivergenceRatePercent": 0.0
+  }
+}
+```
+
+The statistics names mirror the existing `PerformanceStats` fields and accessors. Counter values are non-negative JSON integers; derived percentages are JSON numbers. No new metric is implied. Dimensions, launch components, array lengths, and products must be positive where required, fit the existing checked launch/address model, and agree with the selected workload. Zero-length allocations remain invalid under the existing memory API.
+
+Invalid JSON, an unknown workload, missing or mismatched fields, invalid dimensions, or an invalid launch produces a nonzero exit status and an error response such as:
+
+```json
+{
+  "ok": false,
+  "error": {"code": "invalid_request", "message": "...", "field": "dimensions.length"}
+}
+```
+
+An execution or memory failure uses `"code": "execution_error"` and retains the exception text in `message`. The response is the machine-readable result; diagnostics may additionally be written to standard error. Exit status `0` denotes a successful response, `2` an invalid request, and `3` an execution failure, allowing a Rust caller using `std::process::Command` to check the status before parsing stdout and then compare returned values with independent calculations. This contract is proposed documentation only; the current banner-only executable does not yet implement it.
+
 **6.2 CUDA reference kernels**
 
 - Implement CUDA vector addition and one additional reference workload, preferably reduction.
