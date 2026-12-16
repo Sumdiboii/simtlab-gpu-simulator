@@ -174,13 +174,29 @@ Phase 4 is complete through the six approved subphases, 4.1 through 4.6.
 
 This is an educational scheduling model, not detailed hardware scheduling.
 
-#### Phase 5 — Representative AI Workloads — planned
+#### Phase 5 — Representative AI Workloads — in progress
 
-- Vector addition and element-wise multiplication.
-- Warp/block reduction.
-- Tiled matrix multiplication using shared memory.
-- Simplified MMA execution.
-- Correctness results and workload statistics, including elements processed and execution statistics; report elements per simulated cycle only where meaningful.
+**Phase 5.1 — Vector Workloads:** implemented as focused programs executed through the existing grid, block, warp, global-memory, and performance-statistics interfaces. Vector addition computes `C[i] = A[i] + B[i]`, and element-wise multiplication computes `C[i] = A[i] * B[i]` using 32-bit unsigned integer values stored in 4-byte little-endian global-memory elements.
+
+The workloads use `TID.X`, `CTAID.X`, and `NTID.X` to derive a grid-wide element index and predicate all memory operations against the input length. They therefore support multiple blocks, multiple warps, and a partial final warp without out-of-bounds accesses. Inputs and outputs are caller-allocated global-memory buffers, and workload statistics use the existing `PerformanceStats` counters and accessors. These are representative functional workloads, not benchmarks or hardware-performance models.
+
+**Phase 5.2 — Warp and Block Reduction:** implemented as focused 32-bit unsigned-integer sum reductions using existing global memory, shared memory, predication, and unpredicated `BAR.SYNC` instructions. Warp reduction uses an unrolled five-stage tree for one warp. Block reduction first produces one partial sum per warp in private shared-memory regions, then reduces those partial sums through warp 0 while all warps continue to reach every barrier in the same encounter order.
+
+Partial final warps and input positions beyond the requested length contribute zero without issuing out-of-bounds global loads. The workload supports multiple warps and blocks, including non-power-of-two input lengths and a non-power-of-two block size, with one output sum per block. The implementation is a representative functional workload, not a general reduction framework; block reductions are limited to the tested single-level scheme of at most 32 warps per block and use no warp shuffle, atomics, or additional hierarchy.
+
+**Phase 5.3 — Tiled Matrix Multiplication:** implemented as a focused 8×8 tiled workload using 32-bit unsigned integer elements, two 8×8 shared-memory tiles, and existing global-memory, shared-memory, and barrier instructions. Each 8×8 block contains two warps; boundary loads contribute zero and boundary output stores are suppressed while all warps follow the same barrier sequence.
+
+This is functional shared-memory tiling, not hardware-accurate GPU performance modeling or Tensor Core emulation. Arithmetic uses 32-bit unsigned simulator semantics and the workload is fixed rather than a general matrix or kernel framework.
+
+**Phase 5.4 — Simplified MMA Execution:** implemented as a functional `MMA.M16N16K16` operation over 32-bit unsigned register fragments. Each operand uses eight consecutive registers per lane; across 32 lanes, the span represents a row-major 16×16 matrix with `linearElement = laneId * 8 + registerOffset`. The operation computes `D = D + A × B` with arithmetic wrapping modulo 2^32.
+
+MMA execution is unpredicated and requires all 32 warp lanes to be active. Invalid, overlapping, or partial register fragments are rejected before issue. The operation is a simplified functional contract and is not hardware Tensor Core emulation or a hardware-accurate NVIDIA MMA model.
+
+**Phase 5.5 — Workload Correctness and Performance Comparison:** implemented through the existing standalone workload and execution tests. Vector addition and multiplication, warp and block reductions, tiled shared-memory matrix multiplication, and simplified MMA each compare simulator results with independently computed CPU reference results over deterministic inputs, including their relevant partial-warp, multi-warp, multi-block, boundary, accumulator, or invalid-form cases.
+
+The tests use the existing `PerformanceStats` object and accessors to validate applicable instruction counts, arithmetic and memory activity, active-lane utilization, simulated cycles, global-memory transactions and coalescing, shared-memory traffic and bank conflicts, and MMA issue statistics. Metrics are interpreted according to the simulator's serial warp/block execution semantics; they are reported as simulator-derived estimates, not host timing measurements or predictions of real GPU performance. No benchmark framework, reporting subsystem, new counters, or workload family is introduced.
+
+Phase 5 is complete through the five implemented subphases, 5.1 through 5.5.
 
 Workload metrics must identify their input/output basis. Throughput derived from simulated cycles is a simulator estimate.
 
