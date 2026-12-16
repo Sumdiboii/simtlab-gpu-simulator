@@ -444,9 +444,8 @@ int main()
     try { rejected.step(); return 1; } catch (const std::runtime_error&) {}
     if (rejected.pc() != 0) return 1;
 
-    const std::array<Instruction, 2> unsupportedInstructions = {{
-        {Opcode::SREG, {GprIndex::R0, SpecialRegister::LANEID}, {}},
-        {Opcode::MMA_M16N16K16, {GprIndex::R0, GprIndex::R8, GprIndex::R16}, {}}
+    const std::array<Instruction, 1> unsupportedInstructions = {{
+        {Opcode::SREG, {GprIndex::R0, SpecialRegister::LANEID}, {}}
     }};
     for (auto instruction : unsupportedInstructions)
         if (!rejectsUnsupported(std::move(instruction))) return 1;

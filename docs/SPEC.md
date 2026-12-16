@@ -188,10 +188,15 @@ Partial final warps and input positions beyond the requested length contribute z
 
 This is functional shared-memory tiling, not hardware-accurate GPU performance modeling or Tensor Core emulation. Arithmetic uses 32-bit unsigned simulator semantics and the workload is fixed rather than a general matrix or kernel framework.
 
-Phase 5.4–5.5 remain planned:
+**Phase 5.4 — Simplified MMA Execution:** implemented as a functional `MMA.M16N16K16` operation over 32-bit unsigned register fragments. Each operand uses eight consecutive registers per lane; across 32 lanes, the span represents a row-major 16×16 matrix with `linearElement = laneId * 8 + registerOffset`. The operation computes `D = D + A × B` with arithmetic wrapping modulo 2^32.
 
-- Simplified MMA execution.
-- Correctness results and workload statistics, including elements processed and execution statistics; report elements per simulated cycle only where meaningful.
+MMA execution is unpredicated and requires all 32 warp lanes to be active. Invalid, overlapping, or partial register fragments are rejected before issue. The operation is a simplified functional contract and is not hardware Tensor Core emulation or a hardware-accurate NVIDIA MMA model.
+
+**Phase 5.5 — Workload Correctness and Performance Comparison:** implemented through the existing standalone workload and execution tests. Vector addition and multiplication, warp and block reductions, tiled shared-memory matrix multiplication, and simplified MMA each compare simulator results with independently computed CPU reference results over deterministic inputs, including their relevant partial-warp, multi-warp, multi-block, boundary, accumulator, or invalid-form cases.
+
+The tests use the existing `PerformanceStats` object and accessors to validate applicable instruction counts, arithmetic and memory activity, active-lane utilization, simulated cycles, global-memory transactions and coalescing, shared-memory traffic and bank conflicts, and MMA issue statistics. Metrics are interpreted according to the simulator's serial warp/block execution semantics; they are reported as simulator-derived estimates, not host timing measurements or predictions of real GPU performance. No benchmark framework, reporting subsystem, new counters, or workload family is introduced.
+
+Phase 5 is complete through the five implemented subphases, 5.1 through 5.5.
 
 Workload metrics must identify their input/output basis. Throughput derived from simulated cycles is a simulator estimate.
 

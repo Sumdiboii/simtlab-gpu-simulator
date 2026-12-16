@@ -105,6 +105,106 @@ bool floatingInstruction(std::string_view source, Opcode opcode, int operation)
     return state.lanes()[0].general_purpose_registers[1] == oldSource1;
 }
 
+bool mmaExecution()
+{
+    PerformanceStats stats;
+    const LaunchGeometry geometry({1, 1, 1}, {32, 1, 1});
+    ExecutionState state(parse("MMA.M16N16K16 r0, r8, r16\nEXIT"),
+                         geometry, 0, 0, &stats);
+    std::array<std::uint32_t, 256> matrixA{};
+    std::array<std::uint32_t, 256> matrixB{};
+    std::array<std::uint32_t, 256> accumulator{};
+    std::array<std::uint32_t, 256> expected{};
+    for (std::size_t index = 0; index < 256; ++index)
+    {
+        matrixA[index] = static_cast<std::uint32_t>((index * 3 + 1) % 17);
+        matrixB[index] = static_cast<std::uint32_t>((index * 5 + 2) % 19);
+        accumulator[index] = static_cast<std::uint32_t>(index + 7);
+        expected[index] = accumulator[index];
+    }
+
+    for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
+        for (std::size_t registerOffset = 0; registerOffset < 8; ++registerOffset)
+        {
+            const auto element = laneIndex * 8 + registerOffset;
+            auto& registers = state.lanes()[laneIndex].general_purpose_registers;
+            registers[registerOffset] = accumulator[element];
+            registers[8 + registerOffset] = matrixA[element];
+            registers[16 + registerOffset] = matrixB[element];
+        }
+
+    for (std::size_t row = 0; row < 16; ++row)
+        for (std::size_t column = 0; column < 16; ++column)
+            for (std::size_t k = 0; k < 16; ++k)
+                expected[row * 16 + column] +=
+                    matrixA[row * 16 + k] * matrixB[k * 16 + column];
+
+    state.step();
+    if (state.pc() != 1 || state.terminated()) return false;
+    if (stats.instructionsExecuted != 1 || stats.arithmeticInstructions != 1
+        || stats.laneExecutions != 32 || stats.availableLaneOpportunities != 32
+        || stats.simulatedCycles != 4) return false;
+
+    for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
+        for (std::size_t registerOffset = 0; registerOffset < 8; ++registerOffset)
+        {
+            const auto element = laneIndex * 8 + registerOffset;
+            const auto& registers = state.lanes()[laneIndex].general_purpose_registers;
+            if (registers[registerOffset] != expected[element]
+                || registers[8 + registerOffset] != matrixA[element]
+                || registers[16 + registerOffset] != matrixB[element]) return false;
+        }
+    return true;
+}
+
+bool rejectsMma(Instruction instruction, Dim3 blockDimension = {32, 1, 1})
+{
+    Program program;
+    program.instructions.push_back(std::move(instruction));
+    program.instructions.push_back({Opcode::EXIT, {}, {}});
+    PerformanceStats stats;
+    const LaunchGeometry geometry({1, 1, 1}, blockDimension);
+    ExecutionState state(std::move(program), geometry, 0, 0, &stats);
+    for (auto& lane : state.lanes())
+        for (std::size_t registerOffset = 0; registerOffset < 8; ++registerOffset)
+            lane.general_purpose_registers[registerOffset] = 0xdead0000u
+                + static_cast<std::uint32_t>(registerOffset);
+    try
+    {
+        state.step();
+        return false;
+    }
+    catch (const std::runtime_error&)
+    {
+    }
+    for (const auto& lane : state.lanes())
+        for (std::size_t registerOffset = 0; registerOffset < 8; ++registerOffset)
+            if (lane.general_purpose_registers[registerOffset]
+                != 0xdead0000u + static_cast<std::uint32_t>(registerOffset)) return false;
+    return state.pc() == 0 && stats.instructionsExecuted == 0
+        && stats.arithmeticInstructions == 0
+        && stats.laneExecutions == 0
+        && stats.availableLaneOpportunities == 0
+        && stats.simulatedCycles == 0;
+}
+
+bool invalidMmaForms()
+{
+    return rejectsMma({Opcode::MMA_M16N16K16,
+                       {GprIndex::R0, GprIndex::R8, GprIndex::R16},
+                       Predicate{PredicateIndex::P0, false}})
+        && rejectsMma({Opcode::MMA_M16N16K16,
+                       {GprIndex::R0, GprIndex::R8}, {}})
+        && rejectsMma({Opcode::MMA_M16N16K16,
+                       {std::uint32_t{0}, GprIndex::R8, GprIndex::R16}, {}})
+        && rejectsMma({Opcode::MMA_M16N16K16,
+                       {GprIndex::R25, GprIndex::R8, GprIndex::R16}, {}})
+        && rejectsMma({Opcode::MMA_M16N16K16,
+                       {GprIndex::R0, GprIndex::R4, GprIndex::R16}, {}})
+        && rejectsMma({Opcode::MMA_M16N16K16,
+                       {GprIndex::R0, GprIndex::R8, GprIndex::R16}, {}}, {16, 1, 1});
+}
+
 int main()
 {
     if (!integerRegisters("ADD r3, r1, r2", Opcode::ADD, [](auto a, auto b) { return a + b; })
@@ -154,6 +254,8 @@ int main()
     if (!floatingInstruction("FADD r4, r1, r2", Opcode::FADD, 0)
         || !floatingInstruction("FMUL r4, r1, r2", Opcode::FMUL, 1)
         || !floatingInstruction("FMA r4, r1, r2, r3", Opcode::FMA, 2)) return 1;
+
+    if (!mmaExecution() || !invalidMmaForms()) return 1;
 
     ExecutionState alias(parse("ADD r1, r1, r2\nEXIT"));
     for (std::size_t i = 0; i < WARP_SIZE; ++i)

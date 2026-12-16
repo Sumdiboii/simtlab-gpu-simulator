@@ -170,6 +170,7 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
     bool isSreg = false;
     bool isLds = false;
     bool isSts = false;
+    bool isMma = false;
     std::uint32_t barrierId = 0;
     std::size_t branchTarget = 0;
     std::optional<std::size_t> branchReconvergenceTarget;
@@ -215,6 +216,7 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
     case Opcode::LDS: isLds = true; break;
     case Opcode::STS: isSts = true; break;
     case Opcode::EXIT: isExit = true; operandCount = 0; break;
+    case Opcode::MMA_M16N16K16: isMma = true; break;
     default: throw std::runtime_error("unsupported instruction in execution state");
     }
     if (instruction.operands.size() != operandCount)
@@ -341,6 +343,33 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
         if (specialRegister == nullptr)
             throw std::runtime_error("invalid special-register operand for SREG");
     }
+    else if (isMma)
+    {
+        if (instruction.predicate)
+            throw std::runtime_error("MMA.M16N16K16 cannot be predicated");
+        if (warp_.active_mask_ != std::numeric_limits<std::uint32_t>::max())
+            throw std::runtime_error(
+                "MMA.M16N16K16 requires all warp lanes to be active");
+        destination = registerIndex(instruction.operands[0]);
+        source1 = registerIndex(instruction.operands[1]);
+        source2 = registerIndex(instruction.operands[2]);
+        const auto validSpan = [](std::size_t base)
+        {
+            return base + 8 <= GPR_COUNT;
+        };
+        if (!validSpan(destination) || !validSpan(source1) || !validSpan(source2))
+            throw std::runtime_error(
+                "MMA register span must fit within r0-r31");
+        const auto spansOverlap = [](std::size_t left, std::size_t right)
+        {
+            return left <= right + 7 && right <= left + 7;
+        };
+        if (spansOverlap(destination, source1)
+            || spansOverlap(destination, source2)
+            || spansOverlap(source1, source2))
+            throw std::runtime_error(
+                "MMA register spans must be pairwise disjoint");
+    }
     else if (hasDestinationPredicate)
     {
         predicateDestination = predicateIndex(instruction.operands[0]);
@@ -399,6 +428,48 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
             classifyPerformanceInstruction(opcode),
             static_cast<std::uint32_t>(std::popcount(participatingMask)));
         performance_stats_->simulatedCycles += instructionLatency(opcode);
+    }
+
+    if (isMma)
+    {
+        constexpr std::size_t fragmentSize = WARP_SIZE * 8;
+        std::array<std::uint32_t, fragmentSize> accumulator{};
+        std::array<std::uint32_t, fragmentSize> matrixA{};
+        std::array<std::uint32_t, fragmentSize> matrixB{};
+        std::array<std::uint32_t, fragmentSize> results{};
+
+        for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
+            for (std::size_t registerOffset = 0; registerOffset < 8; ++registerOffset)
+            {
+                const auto element = laneIndex * 8 + registerOffset;
+                accumulator[element] = warp_.lanes[laneIndex]
+                    .general_purpose_registers[destination + registerOffset];
+                matrixA[element] = warp_.lanes[laneIndex]
+                    .general_purpose_registers[source1 + registerOffset];
+                matrixB[element] = warp_.lanes[laneIndex]
+                    .general_purpose_registers[source2 + registerOffset];
+            }
+
+        for (std::size_t row = 0; row < 16; ++row)
+            for (std::size_t column = 0; column < 16; ++column)
+            {
+                std::uint32_t result = accumulator[row * 16 + column];
+                for (std::size_t k = 0; k < 16; ++k)
+                {
+                    const auto product = static_cast<std::uint64_t>(
+                        matrixA[row * 16 + k]) * matrixB[k * 16 + column];
+                    result = static_cast<std::uint32_t>(
+                        static_cast<std::uint64_t>(result) + product);
+                }
+                results[row * 16 + column] = result;
+            }
+
+        for (std::size_t laneIndex = 0; laneIndex < WARP_SIZE; ++laneIndex)
+            for (std::size_t registerOffset = 0; registerOffset < 8; ++registerOffset)
+                warp_.lanes[laneIndex].general_purpose_registers
+                    [destination + registerOffset] = results[laneIndex * 8 + registerOffset];
+        advanceProgramCounterUnchecked();
+        return;
     }
 
     std::array<GlobalAddress, WARP_SIZE> globalAddresses{};
