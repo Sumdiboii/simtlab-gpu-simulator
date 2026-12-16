@@ -6,8 +6,14 @@ include(CTest)
 
 option(BUILD_TESTING "Build and register tests" ON)
 
+find_path(RAPIDJSON_INCLUDE_DIR rapidjson/document.h)
+if(NOT RAPIDJSON_INCLUDE_DIR)
+    message(FATAL_ERROR "RapidJSON headers not found; install RapidJSON or set RAPIDJSON_INCLUDE_DIR")
+endif()
+
 add_executable(simtlab
     src/main.cpp
+    src/cli_json.cpp
     src/lexer.cpp
     src/parser.cpp
     src/execution_state.cpp
@@ -17,7 +23,7 @@ add_executable(simtlab
     src/global_memory.cpp
     src/shared_memory.cpp
 )
-target_include_directories(simtlab PRIVATE ${PROJECT_SOURCE_DIR}/include)
+target_include_directories(simtlab PRIVATE ${PROJECT_SOURCE_DIR}/include ${RAPIDJSON_INCLUDE_DIR})
 
 target_compile_features(simtlab PRIVATE cxx_std_20)
 set_target_properties(simtlab PROPERTIES
