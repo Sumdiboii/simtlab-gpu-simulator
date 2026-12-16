@@ -311,3 +311,22 @@ else()
     target_compile_options(simtlab_vector_workload_test PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 add_test(NAME simtlab_vector_workload_test COMMAND simtlab_vector_workload_test)
+
+add_executable(simtlab_reduction_workload_test reduction_workload_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/execution_state.cpp
+    ${PROJECT_SOURCE_DIR}/src/block_execution.cpp
+    ${PROJECT_SOURCE_DIR}/src/grid_execution.cpp
+    ${PROJECT_SOURCE_DIR}/src/block_synchronization.cpp
+    ${PROJECT_SOURCE_DIR}/src/global_memory.cpp
+    ${PROJECT_SOURCE_DIR}/src/shared_memory.cpp
+    ${PROJECT_SOURCE_DIR}/src/parser.cpp
+    ${PROJECT_SOURCE_DIR}/src/lexer.cpp)
+target_compile_features(simtlab_reduction_workload_test PRIVATE cxx_std_20)
+target_include_directories(simtlab_reduction_workload_test PRIVATE ${PROJECT_SOURCE_DIR}/include)
+set_target_properties(simtlab_reduction_workload_test PROPERTIES CXX_EXTENSIONS OFF)
+if(MSVC)
+    target_compile_options(simtlab_reduction_workload_test PRIVATE /W4)
+else()
+    target_compile_options(simtlab_reduction_workload_test PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+add_test(NAME simtlab_reduction_workload_test COMMAND simtlab_reduction_workload_test)

@@ -180,9 +180,12 @@ This is an educational scheduling model, not detailed hardware scheduling.
 
 The workloads use `TID.X`, `CTAID.X`, and `NTID.X` to derive a grid-wide element index and predicate all memory operations against the input length. They therefore support multiple blocks, multiple warps, and a partial final warp without out-of-bounds accesses. Inputs and outputs are caller-allocated global-memory buffers, and workload statistics use the existing `PerformanceStats` counters and accessors. These are representative functional workloads, not benchmarks or hardware-performance models.
 
-Phase 5.2–5.5 remain planned:
+**Phase 5.2 — Warp and Block Reduction:** implemented as focused 32-bit unsigned-integer sum reductions using existing global memory, shared memory, predication, and unpredicated `BAR.SYNC` instructions. Warp reduction uses an unrolled five-stage tree for one warp. Block reduction first produces one partial sum per warp in private shared-memory regions, then reduces those partial sums through warp 0 while all warps continue to reach every barrier in the same encounter order.
 
-- Warp/block reduction.
+Partial final warps and input positions beyond the requested length contribute zero without issuing out-of-bounds global loads. The workload supports multiple warps and blocks, including non-power-of-two input lengths and a non-power-of-two block size, with one output sum per block. The implementation is a representative functional workload, not a general reduction framework; block reductions are limited to the tested single-level scheme of at most 32 warps per block and use no warp shuffle, atomics, or additional hierarchy.
+
+Phase 5.3–5.5 remain planned:
+
 - Tiled matrix multiplication using shared memory.
 - Simplified MMA execution.
 - Correctness results and workload statistics, including elements processed and execution statistics; report elements per simulated cycle only where meaningful.
