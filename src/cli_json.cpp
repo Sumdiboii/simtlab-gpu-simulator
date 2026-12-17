@@ -1,4 +1,5 @@
 #include <simtlab/cli_json.hpp>
+#include <simtlab/isa/warp.hpp>
 #include <simtlab/memory/global_memory.hpp>
 
 #include <rapidjson/document.h>
@@ -166,6 +167,9 @@ JsonRequest parseJsonRequest(std::string_view json)
         requireOneDimensional(request.grid, request.block);
         if (request.grid.x != requiredGridCount(request.length, request.block.x))
             throw std::invalid_argument("grid does not exactly cover length");
+        if (request.workload == "reduction"
+            && (static_cast<std::uint64_t>(request.block.x) + WARP_SIZE - 1) / WARP_SIZE > 32)
+            throw std::invalid_argument("reduction block requires more than 32 warps");
         checkedAllocationBytes(request.length, "input");
         const auto outputElements = request.workload == "reduction" ? request.grid.x : request.length;
         checkedAllocationBytes(outputElements, "output");

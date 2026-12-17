@@ -3,7 +3,9 @@
 #include <rapidjson/document.h>
 
 #include <array>
+#include <cmath>
 #include <initializer_list>
+#include <string>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <stdexcept>
@@ -24,6 +26,8 @@ bool validRequests()
         R"({"workload":"reduction","launch":{"grid":{"x":1,"y":1,"z":1},"block":{"x":2,"y":1,"z":1}},"dimensions":{"length":2},"inputs":{"values":[1,2]}})");
     const auto matrix = parseJsonRequest(
         R"({"workload":"matrix_mul","launch":{"grid":{"x":1,"y":1,"z":1},"block":{"x":8,"y":8,"z":1}},"dimensions":{"rows":1,"columns":1,"inner":1},"inputs":{"a":[2],"b":[3]}})");
+    const auto maxReductionBlock = parseJsonRequest(
+        R"({"workload":"reduction","launch":{"grid":{"x":1,"y":1,"z":1},"block":{"x":1024,"y":1,"z":1}},"dimensions":{"length":1},"inputs":{"values":[7]}})");
     return add.workload == "vector_add" && add.grid.x == 1 && add.grid.y == 1
         && add.grid.z == 1 && add.block.x == 2 && add.block.y == 1 && add.block.z == 1
         && add.length == 2 && add.a == std::vector<std::uint32_t>{1, 2}
@@ -41,7 +45,10 @@ bool validRequests()
         && matrix.grid.z == 1 && matrix.block.x == 8 && matrix.block.y == 8
         && matrix.block.z == 1 && matrix.rows == 1 && matrix.columns == 1
         && matrix.inner == 1 && matrix.a == std::vector<std::uint32_t>{2}
-        && matrix.b == std::vector<std::uint32_t>{3};
+        && matrix.b == std::vector<std::uint32_t>{3}
+        && maxReductionBlock.workload == "reduction"
+        && maxReductionBlock.block.x == 1024
+        && maxReductionBlock.values == std::vector<std::uint32_t>{7};
 }
 
 bool rejects(std::string_view json)
@@ -97,6 +104,7 @@ bool requestValidation()
         && rejects(R"({"workload":"vector_add","launch":{"grid":{"x":1,"y":1,"z":1},"block":{"x":4294967295,"y":1,"z":1}},"dimensions":{"length":4294967295},"inputs":{"a":[],"b":[]}})")
         && rejects(R"({"workload":"matrix_mul","launch":{"grid":{"x":1,"y":1,"z":1},"block":{"x":8,"y":8,"z":1}},"dimensions":{"rows":2,"columns":1,"inner":18446744073709551615},"inputs":{"a":[],"b":[]}})")
         && rejects(R"({"workload":"vector_add","launch":{"grid":{"x":1,"y":1,"z":1},"block":{"x":2,"y":1,"z":1}},"dimensions":{"length":0},"inputs":{"a":[],"b":[]}})")
+        && rejects(R"({"workload":"reduction","launch":{"grid":{"x":1,"y":1,"z":1},"block":{"x":1025,"y":1,"z":1}},"dimensions":{"length":1},"inputs":{"values":[7]}})")
         && rejects(R"({"workload":"matrix_mul","launch":{"grid":{"x":1,"y":1,"z":1},"block":{"x":8,"y":8,"z":1}},"dimensions":{"rows":2,"columns":1,"inner":1},"inputs":{"a":[2],"b":[3]}})");
 }
 
@@ -117,6 +125,38 @@ bool basicResponses()
         && !error.HasParseError() && !error["ok"].GetBool()
         && error["error"]["code"] == "invalid_request"
         && error["error"]["message"] == "bad input";
+}
+
+constexpr std::array<const char*, 26> kStatisticCounterNames = {
+    "instructionsExecuted", "laneExecutions", "availableLaneOpportunities", "simulatedCycles",
+    "arithmeticInstructions", "comparisonInstructions", "memoryInstructions", "controlFlowInstructions",
+    "synchronizationInstructions", "specialRegisterInstructions", "globalLoadInstructions",
+    "globalStoreInstructions", "globalMemoryBytesRequested", "globalMemorySegmentTransactions",
+    "globalMemoryDistinctRequestedBytes", "globalMemoryIdealSegmentTransactions", "sharedLoadInstructions",
+    "sharedStoreInstructions", "sharedMemoryBankAccesses", "sharedMemoryBankRequests",
+    "sharedMemoryBankConflicts", "sharedMemoryBankConflictRequests", "conditionalBranchInstructions",
+    "uniformTakenBranches", "uniformNotTakenBranches", "divergentBranches"};
+
+constexpr std::array<const char*, 4> kStatisticPercentageNames = {
+    "warpActiveLaneUtilizationPercent", "globalMemoryCoalescingEfficiencyPercent",
+    "sharedMemoryBankConflictRatePercent", "branchDivergenceRatePercent"};
+
+bool hasValidStatisticsSchema(const rapidjson::Value& statistics)
+{
+    if (!statistics.IsObject()
+        || statistics.MemberCount()
+            != kStatisticCounterNames.size() + kStatisticPercentageNames.size())
+        return false;
+    for (const auto* name : kStatisticCounterNames)
+        if (!statistics.HasMember(name) || !statistics[name].IsUint64()) return false;
+    for (const auto* name : kStatisticPercentageNames)
+    {
+        if (!statistics.HasMember(name) || !statistics[name].IsNumber()) return false;
+        const double value = statistics[name].GetDouble();
+        if (!std::isfinite(value) || value < 0.0 || value > 100.0) return false;
+    }
+    return statistics["instructionsExecuted"].GetUint64() > 0
+        && statistics["simulatedCycles"].GetUint64() > 0;
 }
 
 bool statisticsResponse()
@@ -140,34 +180,22 @@ bool statisticsResponse()
     stats.uniformNotTakenBranches = values[24]; stats.divergentBranches = values[25];
     rapidjson::Document document;
     document.Parse(simtlab::serializeStatistics(stats).c_str());
-    const std::array<const char*, 26> names = {
-        "instructionsExecuted", "laneExecutions", "availableLaneOpportunities", "simulatedCycles",
-        "arithmeticInstructions", "comparisonInstructions", "memoryInstructions", "controlFlowInstructions",
-        "synchronizationInstructions", "specialRegisterInstructions", "globalLoadInstructions",
-        "globalStoreInstructions", "globalMemoryBytesRequested", "globalMemorySegmentTransactions",
-        "globalMemoryDistinctRequestedBytes", "globalMemoryIdealSegmentTransactions", "sharedLoadInstructions",
-        "sharedStoreInstructions", "sharedMemoryBankAccesses", "sharedMemoryBankRequests",
-        "sharedMemoryBankConflicts", "sharedMemoryBankConflictRequests", "conditionalBranchInstructions",
-        "uniformTakenBranches", "uniformNotTakenBranches", "divergentBranches"};
     if (document.HasParseError() || !document.IsObject()) return false;
-    for (std::size_t i = 0; i < names.size(); ++i)
-        if (!document.HasMember(names[i]) || !document[names[i]].IsUint64()
-            || document[names[i]].GetUint64() != values[i]) return false;
+    for (std::size_t i = 0; i < kStatisticCounterNames.size(); ++i)
+        if (!document.HasMember(kStatisticCounterNames[i]) || !document[kStatisticCounterNames[i]].IsUint64()
+            || document[kStatisticCounterNames[i]].GetUint64() != values[i]) return false;
     simtlab::PerformanceStats zero;
     rapidjson::Document zeroDocument;
     zeroDocument.Parse(simtlab::serializeStatistics(zero).c_str());
     if (!zeroDocument.IsObject()) return false;
-    for (const auto* name : names)
+    for (const auto* name : kStatisticCounterNames)
         if (!zeroDocument.HasMember(name) || !zeroDocument[name].IsUint64()
             || zeroDocument[name].GetUint64() != 0) return false;
-    const std::array<const char*, 4> percentageNames = {
-        "warpActiveLaneUtilizationPercent", "globalMemoryCoalescingEfficiencyPercent",
-        "sharedMemoryBankConflictRatePercent", "branchDivergenceRatePercent"};
     const std::array<double, 4> percentageValues = {200.0 / 3.0, 50.0, 25.0, 50.0};
-    for (std::size_t i = 0; i < percentageNames.size(); ++i)
-        if (!document.HasMember(percentageNames[i]) || !document[percentageNames[i]].IsNumber()
-            || document[percentageNames[i]].GetDouble() != percentageValues[i]) return false;
-    for (const auto* name : percentageNames)
+    for (std::size_t i = 0; i < kStatisticPercentageNames.size(); ++i)
+        if (!document.HasMember(kStatisticPercentageNames[i]) || !document[kStatisticPercentageNames[i]].IsNumber()
+            || document[kStatisticPercentageNames[i]].GetDouble() != percentageValues[i]) return false;
+    for (const auto* name : kStatisticPercentageNames)
         if (!zeroDocument.HasMember(name) || !zeroDocument[name].IsNumber()
             || zeroDocument[name].GetDouble() != 0.0) return false;
     return true;
@@ -240,27 +268,37 @@ ProcessResult runSimulator(const char* executable, std::string_view input)
     return result;
 }
 
-bool responseIs(const ProcessResult& result, int exitCode, const char* errorCode)
+bool hasSingleLineJsonOutput(const ProcessResult& result, int exitCode,
+                              bool expectDiagnostics = false)
 {
-    if (result.exitCode != exitCode || !result.diagnostics.empty() || result.output.empty()
-        || result.output.back() != '\n'
-        || result.output.find('\n') != result.output.size() - 1) return false;
+    const bool diagnosticsOk = expectDiagnostics ? !result.diagnostics.empty()
+                                                 : result.diagnostics.empty();
+    return result.exitCode == exitCode && diagnosticsOk && !result.output.empty()
+        && result.output.back() == '\n'
+        && result.output.find('\n') == result.output.size() - 1;
+}
+
+bool responseIs(const ProcessResult& result, int exitCode, const char* errorCode,
+                bool expectDiagnostics = false)
+{
+    if (!hasSingleLineJsonOutput(result, exitCode, expectDiagnostics)) return false;
     rapidjson::Document response;
     response.Parse(result.output.data(), result.output.size() - 1);
     if (response.HasParseError() || !response.IsObject() || !response.HasMember("ok")
         || !response["ok"].IsBool() || response["ok"].GetBool()
         || !response.HasMember("error") || !response["error"].IsObject()
         || !response["error"].HasMember("code")
-        || !response["error"]["code"].IsString()) return false;
+        || !response["error"]["code"].IsString()
+        || !response["error"].HasMember("message")
+        || !response["error"]["message"].IsString()
+        || response["error"]["message"].GetStringLength() == 0) return false;
     return response["error"]["code"].GetString() == std::string_view(errorCode);
 }
 
 bool successResponseIs(const ProcessResult& result, const char* workload,
                        std::initializer_list<std::uint32_t> expectedValues)
 {
-    if (result.exitCode != 0 || !result.diagnostics.empty() || result.output.empty()
-        || result.output.back() != '\n'
-        || result.output.find('\n') != result.output.size() - 1) return false;
+    if (!hasSingleLineJsonOutput(result, 0)) return false;
     rapidjson::Document response;
     response.Parse(result.output.data(), result.output.size() - 1);
     if (response.HasParseError() || !response.IsObject() || !response.HasMember("ok")
@@ -270,8 +308,8 @@ bool successResponseIs(const ProcessResult& result, const char* workload,
         || !response.HasMember("result") || !response["result"].IsObject()
         || !response["result"].HasMember("values")
         || !response["result"]["values"].IsArray()
-        || !response.HasMember("statistics") || !response["statistics"].IsObject()
-        || !response["statistics"].HasMember("instructionsExecuted")) return false;
+        || !response.HasMember("statistics")
+        || !hasValidStatisticsSchema(response["statistics"])) return false;
     const auto& values = response["result"]["values"];
     if (values.Size() != expectedValues.size()) return false;
     std::size_t index = 0;
@@ -287,9 +325,7 @@ bool successResponseIs(const ProcessResult& result, const char* workload,
 bool reductionResponseIs(const ProcessResult& result,
                          std::initializer_list<std::uint32_t> expectedSums)
 {
-    if (result.exitCode != 0 || !result.diagnostics.empty() || result.output.empty()
-        || result.output.back() != '\n'
-        || result.output.find('\n') != result.output.size() - 1) return false;
+    if (!hasSingleLineJsonOutput(result, 0)) return false;
     rapidjson::Document response;
     response.Parse(result.output.data(), result.output.size() - 1);
     if (response.HasParseError() || !response.IsObject() || !response.HasMember("ok")
@@ -298,7 +334,8 @@ bool reductionResponseIs(const ProcessResult& result,
         || !response.HasMember("result") || !response["result"].IsObject()
         || !response["result"].HasMember("blockSums")
         || !response["result"]["blockSums"].IsArray()
-        || !response.HasMember("statistics") || !response["statistics"].IsObject()) return false;
+        || !response.HasMember("statistics")
+        || !hasValidStatisticsSchema(response["statistics"])) return false;
     const auto& sums = response["result"]["blockSums"];
     if (sums.Size() != expectedSums.size()) return false;
     std::size_t index = 0;
@@ -307,7 +344,19 @@ bool reductionResponseIs(const ProcessResult& result,
         const auto position = static_cast<rapidjson::SizeType>(index++);
         if (!sums[position].IsUint() || sums[position].GetUint() != expected) return false;
     }
-    return response["statistics"].HasMember("instructionsExecuted");
+    return true;
+}
+
+std::string repeatedOnesArray(std::size_t count)
+{
+    std::string json = "[";
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        if (i != 0) json += ',';
+        json += '1';
+    }
+    json += ']';
+    return json;
 }
 
 bool executableProtocol(const char* executable)
@@ -317,31 +366,75 @@ bool executableProtocol(const char* executable)
 "dimensions":{"length":2},"inputs":{"a":[1,2],"b":[3,4]}})";
     const auto split = runSimulator(executable, valid);
     if (!successResponseIs(split, "vector_add", {4, 6})) return false;
+    const auto trailingWhitespace = runSimulator(executable, std::string(valid) + "\n  \n");
+    if (!successResponseIs(trailingWhitespace, "vector_add", {4, 6})) return false;
+
+    const auto vectorAddWrap = runSimulator(executable,
+        R"({"workload":"vector_add","launch":{"grid":{"x":3,"y":1,"z":1},"block":{"x":2,"y":1,"z":1}},"dimensions":{"length":5},"inputs":{"a":[0,4294967295,10,20,4294967295],"b":[4294967295,2,30,40,1]}})");
+    if (!successResponseIs(vectorAddWrap, "vector_add", {4294967295u, 1u, 40u, 60u, 0u}))
+        return false;
 
     const auto multiply = runSimulator(executable,
         R"({"workload":"vector_mul","launch":{"grid":{"x":1,"y":1,"z":1},"block":{"x":2,"y":1,"z":1}},"dimensions":{"length":2},"inputs":{"a":[1,2],"b":[3,4]}})");
     if (!successResponseIs(multiply, "vector_mul", {3, 8})) return false;
+    const auto vectorMulWrap = runSimulator(executable,
+        R"({"workload":"vector_mul","launch":{"grid":{"x":3,"y":1,"z":1},"block":{"x":2,"y":1,"z":1}},"dimensions":{"length":5},"inputs":{"a":[65536,4294967295,0,3,7],"b":[65536,2,4294967295,5,9]}})");
+    if (!successResponseIs(vectorMulWrap, "vector_mul", {0u, 4294967294u, 0u, 15u, 63u}))
+        return false;
+
     const auto reduction = runSimulator(executable,
         R"({"workload":"reduction","launch":{"grid":{"x":1,"y":1,"z":1},"block":{"x":2,"y":1,"z":1}},"dimensions":{"length":2},"inputs":{"values":[1,2]}})");
     if (!reductionResponseIs(reduction, {3})) return false;
-    const auto malformedReduction = runSimulator(executable,
-        R"({"workload":"reduction","launch":{"grid":{"x":1,"y":1,"z":1},"block":{"x":2,"y":1,"z":1}},"dimensions":{"length":2},"inputs":{"values":[1]}})");
-    if (!responseIs(malformedReduction, 2, "invalid_request")) return false;
+    const auto multiBlockReduction = runSimulator(executable,
+        R"({"workload":"reduction","launch":{"grid":{"x":3,"y":1,"z":1},"block":{"x":2,"y":1,"z":1}},"dimensions":{"length":5},"inputs":{"values":[10,20,30,40,4294967295]}})");
+    if (!reductionResponseIs(multiBlockReduction, {30u, 70u, 4294967295u})) return false;
+    const auto multiWarpReduction = runSimulator(executable,
+        std::string(R"({"workload":"reduction","launch":{"grid":{"x":1,"y":1,"z":1},"block":{"x":35,"y":1,"z":1}},"dimensions":{"length":35},"inputs":{"values":)")
+        + repeatedOnesArray(35) + "}}");
+    if (!reductionResponseIs(multiWarpReduction, {35u})) return false;
+
     const auto matrix = runSimulator(executable,
         R"({"workload":"matrix_mul","launch":{"grid":{"x":1,"y":1,"z":1},"block":{"x":8,"y":8,"z":1}},"dimensions":{"rows":1,"columns":1,"inner":1},"inputs":{"a":[2],"b":[3]}})");
     if (!successResponseIs(matrix, "matrix_mul", {6})) return false;
-    const auto malformedMatrix = runSimulator(executable,
-        R"({"workload":"matrix_mul","launch":{"grid":{"x":2,"y":1,"z":1},"block":{"x":8,"y":8,"z":1}},"dimensions":{"rows":1,"columns":1,"inner":1},"inputs":{"a":[2],"b":[3]}})");
-    if (!responseIs(malformedMatrix, 2, "invalid_request")) return false;
-    for (const auto input : {std::string_view{}, std::string_view("{\"workload\":"),
-                             std::string_view("{\"workload\":\"unknown\"}")})
-    {
-        const auto result = runSimulator(executable, input);
-        if (!responseIs(result, 2, "invalid_request")) return false;
-    }
+    const auto rectangularMatrix = runSimulator(executable,
+        R"({"workload":"matrix_mul","launch":{"grid":{"x":1,"y":1,"z":1},"block":{"x":8,"y":8,"z":1}},"dimensions":{"rows":2,"columns":3,"inner":2},"inputs":{"a":[1,2,3,4],"b":[5,6,7,8,9,10]}})");
+    if (!successResponseIs(rectangularMatrix, "matrix_mul", {21u, 24u, 27u, 47u, 54u, 61u}))
+        return false;
+    const auto multiBlockMatrix = runSimulator(executable,
+        std::string(R"({"workload":"matrix_mul","launch":{"grid":{"x":1,"y":2,"z":1},"block":{"x":8,"y":8,"z":1}},"dimensions":{"rows":9,"columns":2,"inner":2},"inputs":{"a":)")
+        + repeatedOnesArray(18) + R"(,"b":[1,2,3,4]}})");
+    if (!successResponseIs(multiBlockMatrix, "matrix_mul",
+                           {4u, 6u, 4u, 6u, 4u, 6u, 4u, 6u, 4u, 6u, 4u, 6u, 4u, 6u, 4u, 6u, 4u, 6u}))
+        return false;
+
+    const std::array<std::string_view, 12> invalidRequests = {
+        std::string_view{},
+        std::string_view("{\"workload\":"),
+        std::string_view("{\"workload\":\"unknown\"}"),
+        std::string_view(R"({"workload":"vector_add","launch":{"grid":{"x":2,"y":1,"z":1},"block":{"x":2,"y":1,"z":1}},"dimensions":{"length":2},"inputs":{"a":[1,2],"b":[3,4]}})"),
+        std::string_view(R"({"workload":"vector_add","launch":{"grid":{"x":1,"y":1,"z":1},"block":{"x":2,"y":2,"z":1}},"dimensions":{"length":2},"inputs":{"a":[1,2],"b":[3,4]}})"),
+        std::string_view(R"({"workload":"vector_add","launch":{"grid":{"x":1,"y":1,"z":1},"block":{"x":2,"y":1,"z":1}},"dimensions":{"length":2},"inputs":{"a":[1],"b":[3,4]}})"),
+        std::string_view(R"({"workload":"vector_add","launch":{"grid":{"x":1,"y":1,"z":1},"block":{"x":2,"y":1,"z":1}},"dimensions":{"length":2},"inputs":{"a":[4294967296,2],"b":[3,4]}})"),
+        std::string_view(R"({"workload":"reduction","launch":{"grid":{"x":1,"y":1,"z":1},"block":{"x":2,"y":1,"z":1}},"dimensions":{"length":2},"inputs":{"values":[1]}})"),
+        std::string_view(R"({"workload":"reduction","launch":{"grid":{"x":1,"y":1,"z":1},"block":{"x":1025,"y":1,"z":1}},"dimensions":{"length":1},"inputs":{"values":[42]}})"),
+        std::string_view(R"({"workload":"matrix_mul","launch":{"grid":{"x":2,"y":1,"z":1},"block":{"x":8,"y":8,"z":1}},"dimensions":{"rows":1,"columns":1,"inner":1},"inputs":{"a":[2],"b":[3]}})"),
+        std::string_view(R"({"workload":"matrix_mul","launch":{"grid":{"x":1,"y":1,"z":1},"block":{"x":4,"y":8,"z":1}},"dimensions":{"rows":1,"columns":1,"inner":1},"inputs":{"a":[2],"b":[3]}})"),
+        std::string_view(R"({"workload":"matrix_mul","launch":{"grid":{"x":1,"y":1,"z":1},"block":{"x":8,"y":8,"z":1}},"dimensions":{"rows":2,"columns":1,"inner":1},"inputs":{"a":[2],"b":[3]}})"),
+    };
+    for (const auto input : invalidRequests)
+        if (!responseIs(runSimulator(executable, input), 2, "invalid_request")) return false;
+
     const std::string trailingInput = std::string(valid) + "{}";
-    const auto trailing = runSimulator(executable, trailingInput);
-    return responseIs(trailing, 2, "invalid_request");
+    if (!responseIs(runSimulator(executable, trailingInput), 2, "invalid_request")) return false;
+
+    const std::string ones = repeatedOnesArray(32768);
+    const std::string executionErrorInput =
+        R"({"workload":"matrix_mul","launch":{"grid":{"x":4096,"y":4096,"z":1},"block":{"x":8,"y":8,"z":1}},"dimensions":{"rows":32768,"columns":32768,"inner":1},"inputs":{"a":)"
+        + ones + R"(,"b":)" + ones + "}}";
+    const auto executionError = runSimulator(executable, executionErrorInput);
+    return responseIs(executionError, 3, "execution_error", true)
+        && executionError.diagnostics.find("combined matrix allocations exceed the global address space")
+            != std::string::npos;
 }
 
 } // namespace
