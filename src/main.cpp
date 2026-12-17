@@ -4,6 +4,7 @@
 #include <string>
 
 #include <simtlab/cli_json.hpp>
+#include <simtlab/workloads/vector_workloads.hpp>
 
 namespace
 {
@@ -16,11 +17,21 @@ int dispatch(const simtlab::JsonRequest& request)
 {
     if (request.workload == "vector_add")
     {
-        // The production vector workload is added by Phase 6.1.4.4.
+        const auto result = simtlab::runVectorAdd(request.a, request.b,
+                                                  request.grid, request.block);
+        std::cout << simtlab::serializeVectorSuccessResponse(
+                         request.workload, result.values, result.statistics)
+                  << '\n';
+        return 0;
     }
     else if (request.workload == "vector_mul")
     {
-        // The production vector workload is added by Phase 6.1.4.4.
+        const auto result = simtlab::runVectorMul(request.a, request.b,
+                                                  request.grid, request.block);
+        std::cout << simtlab::serializeVectorSuccessResponse(
+                         request.workload, result.values, result.statistics)
+                  << '\n';
+        return 0;
     }
     else if (request.workload == "reduction")
     {

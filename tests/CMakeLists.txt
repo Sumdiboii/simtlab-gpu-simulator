@@ -298,6 +298,7 @@ set_target_properties(simtlab_warp_readiness_tracker_test PROPERTIES CXX_EXTENSI
 add_test(NAME simtlab_warp_readiness_tracker_test COMMAND simtlab_warp_readiness_tracker_test)
 
 add_executable(simtlab_vector_workload_test vector_workload_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/vector_workloads.cpp
     ${PROJECT_SOURCE_DIR}/src/execution_state.cpp
     ${PROJECT_SOURCE_DIR}/src/block_execution.cpp
     ${PROJECT_SOURCE_DIR}/src/grid_execution.cpp

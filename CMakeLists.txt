@@ -22,6 +22,7 @@ add_executable(simtlab
     src/block_synchronization.cpp
     src/global_memory.cpp
     src/shared_memory.cpp
+    src/vector_workloads.cpp
 )
 target_include_directories(simtlab PRIVATE ${PROJECT_SOURCE_DIR}/include ${RAPIDJSON_INCLUDE_DIR})
 
