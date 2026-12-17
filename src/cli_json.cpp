@@ -207,6 +207,23 @@ std::string serializeVectorSuccessResponse(std::string_view workload,
     return buffer.GetString();
 }
 
+std::string serializeReductionSuccessResponse(
+    std::string_view workload, const std::vector<std::uint32_t>& blockSums,
+    const PerformanceStats& stats)
+{
+    rapidjson::StringBuffer buffer;
+    rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+    writer.StartObject(); writer.Key("ok"); writer.Bool(true);
+    writer.Key("workload"); writer.String(workload.data(), static_cast<rapidjson::SizeType>(workload.size()));
+    writer.Key("result"); writer.StartObject(); writer.Key("blockSums"); writer.StartArray();
+    for (const auto value : blockSums) writer.Uint(value);
+    writer.EndArray(); writer.EndObject();
+    const auto statistics = serializeStatistics(stats);
+    writer.Key("statistics"); writer.RawValue(statistics.c_str(), statistics.size(), rapidjson::kObjectType);
+    writer.EndObject();
+    return buffer.GetString();
+}
+
 std::string serializeErrorResponse(std::string_view code, std::string_view message,
                                    std::string_view field)
 {

@@ -5,13 +5,14 @@
 
 #include <simtlab/cli_json.hpp>
 #include <simtlab/workloads/vector_workloads.hpp>
+#include <simtlab/workloads/reduction_workloads.hpp>
+#include <simtlab/workloads/matrix_workloads.hpp>
 
 namespace
 {
 
 constexpr int invalidRequestExitCode = 2;
 constexpr int executionErrorExitCode = 3;
-constexpr int dispatchUnavailableExitCode = 4;
 
 int dispatch(const simtlab::JsonRequest& request)
 {
@@ -35,22 +36,27 @@ int dispatch(const simtlab::JsonRequest& request)
     }
     else if (request.workload == "reduction")
     {
-        // The production reduction workload is added by Phase 6.1.4.5.
+        const auto result = simtlab::runReduction(request.values, request.grid,
+                                                  request.block);
+        std::cout << simtlab::serializeReductionSuccessResponse(
+                         request.workload, result.blockSums, result.statistics)
+                  << '\n';
+        return 0;
     }
     else if (request.workload == "matrix_mul")
     {
-        // The production matrix workload is added by Phase 6.1.4.6.
+        const auto result = simtlab::runMatrixMul(
+            request.a, request.b, request.rows, request.columns, request.inner,
+            request.grid, request.block);
+        std::cout << simtlab::serializeVectorSuccessResponse(
+                         request.workload, result.values, result.statistics)
+                  << '\n';
+        return 0;
     }
     else
     {
         throw std::invalid_argument("unsupported workload");
     }
-
-    std::cout << simtlab::serializeErrorResponse(
-                     "dispatch_unavailable",
-                     "workload dispatch is not implemented yet", "workload")
-              << '\n';
-    return dispatchUnavailableExitCode;
 }
 
 } // namespace

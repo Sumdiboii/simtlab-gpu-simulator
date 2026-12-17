@@ -29,6 +29,9 @@ std::string serializeSuccessResponse();
 std::string serializeVectorSuccessResponse(std::string_view workload,
                                            const std::vector<std::uint32_t>& values,
                                            const PerformanceStats& stats);
+std::string serializeReductionSuccessResponse(
+    std::string_view workload, const std::vector<std::uint32_t>& blockSums,
+    const PerformanceStats& stats);
 std::string serializeErrorResponse(std::string_view code, std::string_view message,
                                    std::string_view field = {});
 std::string serializeStatistics(const PerformanceStats& stats);

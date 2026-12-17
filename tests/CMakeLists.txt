@@ -318,6 +318,7 @@ endif()
 add_test(NAME simtlab_vector_workload_test COMMAND simtlab_vector_workload_test)
 
 add_executable(simtlab_reduction_workload_test reduction_workload_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/reduction_workloads.cpp
     ${PROJECT_SOURCE_DIR}/src/execution_state.cpp
     ${PROJECT_SOURCE_DIR}/src/block_execution.cpp
     ${PROJECT_SOURCE_DIR}/src/grid_execution.cpp
@@ -337,6 +338,7 @@ endif()
 add_test(NAME simtlab_reduction_workload_test COMMAND simtlab_reduction_workload_test)
 
 add_executable(simtlab_matrix_workload_test matrix_workload_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/matrix_workloads.cpp
     ${PROJECT_SOURCE_DIR}/src/execution_state.cpp
     ${PROJECT_SOURCE_DIR}/src/block_execution.cpp
     ${PROJECT_SOURCE_DIR}/src/block_synchronization.cpp

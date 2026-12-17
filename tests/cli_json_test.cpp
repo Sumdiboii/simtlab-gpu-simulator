@@ -284,6 +284,32 @@ bool successResponseIs(const ProcessResult& result, const char* workload,
     return true;
 }
 
+bool reductionResponseIs(const ProcessResult& result,
+                         std::initializer_list<std::uint32_t> expectedSums)
+{
+    if (result.exitCode != 0 || !result.diagnostics.empty() || result.output.empty()
+        || result.output.back() != '\n'
+        || result.output.find('\n') != result.output.size() - 1) return false;
+    rapidjson::Document response;
+    response.Parse(result.output.data(), result.output.size() - 1);
+    if (response.HasParseError() || !response.IsObject() || !response.HasMember("ok")
+        || !response["ok"].IsBool() || !response["ok"].GetBool()
+        || !response.HasMember("workload") || response["workload"] != "reduction"
+        || !response.HasMember("result") || !response["result"].IsObject()
+        || !response["result"].HasMember("blockSums")
+        || !response["result"]["blockSums"].IsArray()
+        || !response.HasMember("statistics") || !response["statistics"].IsObject()) return false;
+    const auto& sums = response["result"]["blockSums"];
+    if (sums.Size() != expectedSums.size()) return false;
+    std::size_t index = 0;
+    for (const auto expected : expectedSums)
+    {
+        const auto position = static_cast<rapidjson::SizeType>(index++);
+        if (!sums[position].IsUint() || sums[position].GetUint() != expected) return false;
+    }
+    return response["statistics"].HasMember("instructionsExecuted");
+}
+
 bool executableProtocol(const char* executable)
 {
     const std::string_view valid = R"({"workload":"vector_add",
@@ -295,11 +321,18 @@ bool executableProtocol(const char* executable)
     const auto multiply = runSimulator(executable,
         R"({"workload":"vector_mul","launch":{"grid":{"x":1,"y":1,"z":1},"block":{"x":2,"y":1,"z":1}},"dimensions":{"length":2},"inputs":{"a":[1,2],"b":[3,4]}})");
     if (!successResponseIs(multiply, "vector_mul", {3, 8})) return false;
-    const std::array<std::string_view, 2> unavailableRequests = {
-        R"({"workload":"reduction","launch":{"grid":{"x":1,"y":1,"z":1},"block":{"x":2,"y":1,"z":1}},"dimensions":{"length":2},"inputs":{"values":[1,2]}})",
-        R"({"workload":"matrix_mul","launch":{"grid":{"x":1,"y":1,"z":1},"block":{"x":8,"y":8,"z":1}},"dimensions":{"rows":1,"columns":1,"inner":1},"inputs":{"a":[2],"b":[3]}})"};
-    for (const auto request : unavailableRequests)
-        if (!responseIs(runSimulator(executable, request), 4, "dispatch_unavailable")) return false;
+    const auto reduction = runSimulator(executable,
+        R"({"workload":"reduction","launch":{"grid":{"x":1,"y":1,"z":1},"block":{"x":2,"y":1,"z":1}},"dimensions":{"length":2},"inputs":{"values":[1,2]}})");
+    if (!reductionResponseIs(reduction, {3})) return false;
+    const auto malformedReduction = runSimulator(executable,
+        R"({"workload":"reduction","launch":{"grid":{"x":1,"y":1,"z":1},"block":{"x":2,"y":1,"z":1}},"dimensions":{"length":2},"inputs":{"values":[1]}})");
+    if (!responseIs(malformedReduction, 2, "invalid_request")) return false;
+    const auto matrix = runSimulator(executable,
+        R"({"workload":"matrix_mul","launch":{"grid":{"x":1,"y":1,"z":1},"block":{"x":8,"y":8,"z":1}},"dimensions":{"rows":1,"columns":1,"inner":1},"inputs":{"a":[2],"b":[3]}})");
+    if (!successResponseIs(matrix, "matrix_mul", {6})) return false;
+    const auto malformedMatrix = runSimulator(executable,
+        R"({"workload":"matrix_mul","launch":{"grid":{"x":2,"y":1,"z":1},"block":{"x":8,"y":8,"z":1}},"dimensions":{"rows":1,"columns":1,"inner":1},"inputs":{"a":[2],"b":[3]}})");
+    if (!responseIs(malformedMatrix, 2, "invalid_request")) return false;
     for (const auto input : {std::string_view{}, std::string_view("{\"workload\":"),
                              std::string_view("{\"workload\":\"unknown\"}")})
     {
