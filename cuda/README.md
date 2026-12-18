@@ -140,3 +140,58 @@ The same run observed these CUDA-event kernel times:
 These are individual observations, not statistically stable benchmarks. CUDA
 event timing covers kernel execution only and excludes allocation and
 host/device memory copies.
+
+## Phase 6.4.2.3: vector-add numerical comparison
+
+On the Google Colab Tesla T4 described above (CUDA compiler 13.0.88, runtime
+and driver 13.0, GNU 13.3.0, CMake 3.31.10), the complete CUDA vector-add output
+arrays for lengths 37 and 1,003, using block size 256, matched both the
+independent CPU reference and production SimtLab results exactly at every
+element. The shared `uint32_t` inputs are `a[i] = 17*i + 1` and
+`b[i] = 31*i + 3`; the resulting values follow `48*i + 4` with unsigned
+32-bit arithmetic. The full output arrays are preserved in the JSONL output,
+not duplicated here.
+
+The same remote run used reduction lengths 37 and 1,003 with block size 128.
+Reduction produces one sum per block; the recorded results were:
+
+| Input length | GPU block sums | Wrapping aggregate |
+| ---: | --- | ---: |
+| 37 | `[12839]` | 12839 |
+| 1,003 | `[155072, 466368, 777664, 1088960, 1400256, 1711552, 2022848, 1929852]` | 9552572 |
+
+The human-readable run reported these individual CUDA-event observations:
+
+| Workload | Input length | Observed kernel time (ms) |
+| --- | ---: | ---: |
+| `vector_add` | 37 | 0.092160 |
+| `reduction` | 37 | 0.151552 |
+| `vector_add` | 1,003 | 0.013696 |
+| `reduction` | 1,003 | 0.014368 |
+
+These are individual observations, not stable benchmark conclusions. CUDA-event
+timing measures kernel execution only and excludes allocation and host/device
+memory copies.
+
+Reproduce the remote build and capture both workloads' actual GPU arrays as
+JSON Lines on the CUDA machine:
+
+```sh
+cmake -S cuda -B cuda/build -DSIMTLAB_ENABLE_CUDA=ON
+cmake --build cuda/build --target cuda_reference_benchmark
+./cuda/build/cuda_reference_benchmark
+./cuda/build/cuda_reference_benchmark --json > cuda-results.jsonl
+```
+
+After transferring `cuda-results.jsonl` to the repository root, compare its
+vector records locally against the CPU reference and production SimtLab CLI:
+
+```sh
+cd rust
+cargo run -- --compare-cuda-vector-jsonl ../cuda-results.jsonl
+```
+
+The comparison checks both complete vector arrays, their shared input lengths
+and block size, and runs the same deterministic inputs through SimtLab. The
+reduction records in the file are retained for the subsequent reduction
+comparison phase.

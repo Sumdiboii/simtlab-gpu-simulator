@@ -90,7 +90,10 @@ Current execution is CPU-hosted and single-threaded. Grid execution creates inde
 - **Phase 2.4 — Synchronization:** block-level barriers, `BAR.SYNC`, release, and deadlock/error handling.
 - **Phase 2.6 — Grid and Block Execution:** launch geometry and indexing, deterministic multi-warp block execution, and deterministic multi-block grid execution are implemented. Blocks own independent shared-memory and synchronization state while borrowing one caller-owned global-memory object.
 
-No Rust validation harness or CUDA reference source is present in the repository.
+The Rust validation harness and standalone CUDA reference project are present.
+Phase 6.4.2.3 completed the shared-input vector-add comparison: complete CUDA
+output arrays at lengths 37 and 1,003 matched the independent CPU reference and
+production SimtLab results exactly on a Google Colab NVIDIA Tesla T4.
 
 ### Partially complete
 
@@ -200,7 +203,7 @@ Phase 5 is complete through the five implemented subphases, 5.1 through 5.5.
 
 Workload metrics must identify their input/output basis. Throughput derived from simulated cycles is a simulator estimate.
 
-#### Phase 6 — Rust Validation and CUDA References — planned
+#### Phase 6 — Rust Validation and CUDA References — in progress
 
 **6.1 Rust validation harness**
 
