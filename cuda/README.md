@@ -76,6 +76,8 @@ CPU reference; reduction was checked against its CPU reference and returns one
 output per block. CUDA-event timings cover kernel execution only; device
 allocation and host/device copies are excluded.
 
+The Phase 6.3.7 run recorded these single-run observations:
+
 | Kernel | Input length | Grid | Block | Kernel time (ms) | Correctness |
 | --- | ---: | ---: | ---: | ---: | --- |
 | Vector add | 37 | 1 | 256 | 0.192512 | Passed |
@@ -93,3 +95,48 @@ functional CUDA execution and correctness rather than statistically rigorous
 performance benchmarking. First-use and runtime overhead can affect small
 workloads. Results are hardware-specific and do not predict SimtLab simulator
 timing.
+
+## Phase 6.4.2.2: shared-input numerical outputs
+
+The shared-input run was built and executed in Google Colab on an NVIDIA Tesla
+T4 (compute capability 7.5, 40 multiprocessors), with CUDA compiler 13.0.88,
+CUDA runtime and driver 13.0, and GNU 13.3.0 as the host compiler. Reproduce the
+build and the human-readable timing report with:
+
+```sh
+cmake -S cuda -B cuda/build -DSIMTLAB_ENABLE_CUDA=ON
+cmake --build cuda/build --target cuda_reference_benchmark
+./cuda/build/cuda_reference_benchmark
+```
+
+Both vector-add cases used `a[i] = 17*i + 1` and `b[i] = 31*i + 3` as
+`uint32_t`; equivalently, the result is `48*i + 4` using unsigned 32-bit
+arithmetic. At lengths 37 and 1,003 with block size 256, both GPU outputs
+passed exact element-by-element CPU-reference validation. The complete GPU
+arrays can be emitted as JSON Lines by running:
+
+```sh
+./cuda/build/cuda_reference_benchmark --json
+```
+
+Reduction used `values[i] = 19*i + 5` as `uint32_t`, block size 128, and
+produced one GPU sum per block. Both outputs passed CPU-reference correctness
+checks. The exact per-block sums and wrapping `uint32_t` aggregates were:
+
+| Input length | GPU block sums | Wrapping aggregate |
+| ---: | --- | ---: |
+| 37 | `[12839]` | 12839 |
+| 1,003 | `[155072, 466368, 777664, 1088960, 1400256, 1711552, 2022848, 1929852]` | 9552572 |
+
+The same run observed these CUDA-event kernel times:
+
+| Workload | Input length | Block size | Observed kernel time (ms) |
+| --- | ---: | ---: | ---: |
+| Vector add | 37 | 256 | 0.092160 |
+| Reduction | 37 | 128 | 0.151552 |
+| Vector add | 1,003 | 256 | 0.013696 |
+| Reduction | 1,003 | 128 | 0.014368 |
+
+These are individual observations, not statistically stable benchmarks. CUDA
+event timing covers kernel execution only and excludes allocation and
+host/device memory copies.
