@@ -23,7 +23,7 @@ endif()
 
 add_executable(cuda_reference_stub src/main.cpp)
 if(SIMTLAB_ENABLE_CUDA)
-    target_sources(cuda_reference_stub PRIVATE src/cuda_stub.cu src/vector_add.cu)
+    target_sources(cuda_reference_stub PRIVATE src/cuda_stub.cu src/vector_add.cu src/reduction.cu)
     target_compile_definitions(cuda_reference_stub PRIVATE SIMTLAB_ENABLE_CUDA=1)
 endif()
 
