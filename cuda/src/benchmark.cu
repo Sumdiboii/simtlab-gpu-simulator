@@ -67,7 +67,17 @@ template<class Launch> float time_kernel(Launch launch)
     return milliseconds;
 }
 
-void run_vector(std::uint32_t n)
+void print_values(const std::vector<std::uint32_t>& values)
+{
+    std::cout << '[';
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        if (i != 0) std::cout << ',';
+        std::cout << values[i];
+    }
+    std::cout << ']';
+}
+
+void run_vector(std::uint32_t n, bool json_output)
 {
     constexpr std::uint32_t block = 256;
     std::vector<std::uint32_t> a(n), b(n), result(n);
@@ -89,11 +99,18 @@ void run_vector(std::uint32_t n)
           "copy vector result");
     if (result != expected) throw std::runtime_error("vector_add CPU-reference check failed");
     da.release(); db.release(); dc.release();
-    std::cout << "vector_add: type=uint32_t input=" << n << " grid=" << grid << " block=" << block
-              << " kernel_time=" << ms << " ms correctness=passed\n";
+    if (json_output) {
+        std::cout << "{\"workload\":\"vector_add\",\"input_length\":" << n
+                  << ",\"block_size\":" << block << ",\"values\":";
+        print_values(result);
+        std::cout << "}\n";
+    } else {
+        std::cout << "vector_add: type=uint32_t input=" << n << " grid=" << grid << " block=" << block
+                  << " kernel_time=" << ms << " ms correctness=passed\n";
+    }
 }
 
-void run_reduction(std::uint32_t n)
+void run_reduction(std::uint32_t n, bool json_output)
 {
     constexpr std::uint32_t block = 128;
     std::vector<std::uint32_t> input(n);
@@ -111,13 +128,27 @@ void run_reduction(std::uint32_t n)
           "copy block sums");
     if (result != expected) throw std::runtime_error("reduction CPU-reference check failed");
     di.release(); dout.release();
-    std::cout << "reduction: type=uint32_t input=" << n << " outputs=per-block grid=" << grid
-              << " block=" << block << " kernel_time=" << ms << " ms correctness=passed\n";
+    if (json_output) {
+        std::uint32_t aggregate = 0;
+        for (const auto sum : result) aggregate += sum;
+        std::cout << "{\"workload\":\"reduction\",\"input_length\":" << n
+                  << ",\"block_size\":" << block << ",\"block_sums\":";
+        print_values(result);
+        std::cout << ",\"aggregate\":" << aggregate << "}\n";
+    } else {
+        std::cout << "reduction: type=uint32_t input=" << n << " outputs=per-block grid=" << grid
+                  << " block=" << block << " kernel_time=" << ms << " ms correctness=passed\n";
+    }
 }
 }  // namespace
 
-int main()
+int main(int argc, char** argv)
 {
+    const bool json_output = argc == 2 && std::string(argv[1]) == "--json";
+    if (argc > 2 || (argc == 2 && !json_output)) {
+        std::cerr << "usage: cuda_reference_benchmark [--json]\n";
+        return 2;
+    }
     try {
         int device = 0, runtime = 0, driver = 0;
         cudaDeviceProp properties{};
@@ -125,16 +156,17 @@ int main()
         check(cudaGetDeviceProperties(&properties, device), "get device properties");
         check(cudaRuntimeGetVersion(&runtime), "get runtime version");
         check(cudaDriverGetVersion(&driver), "get driver version");
-        std::cout << "device=" << properties.name << " compute=" << properties.major << '.' << properties.minor
-                  << " multiprocessors=" << properties.multiProcessorCount
-                  << " max_threads_per_block=" << properties.maxThreadsPerBlock
-                  << " global_memory_bytes=" << properties.totalGlobalMem
-                  << " runtime_version=" << runtime / 1000 << '.' << runtime % 1000 / 10
-                  << " driver_version=" << driver / 1000 << '.' << driver % 1000 / 10 << '\n'
-                  << "timing=CUDA-event kernel execution only; excludes allocation and copies\n";
+        if (!json_output)
+            std::cout << "device=" << properties.name << " compute=" << properties.major << '.' << properties.minor
+                      << " multiprocessors=" << properties.multiProcessorCount
+                      << " max_threads_per_block=" << properties.maxThreadsPerBlock
+                      << " global_memory_bytes=" << properties.totalGlobalMem
+                      << " runtime_version=" << runtime / 1000 << '.' << runtime % 1000 / 10
+                      << " driver_version=" << driver / 1000 << '.' << driver % 1000 / 10 << '\n'
+                      << "timing=CUDA-event kernel execution only; excludes allocation and copies\n";
         for (const std::uint32_t n : {37u, 1003u}) {
-            run_vector(n);
-            run_reduction(n);
+            run_vector(n, json_output);
+            run_reduction(n, json_output);
         }
     } catch (const std::exception& error) {
         std::cerr << "CUDA benchmark failed: " << error.what() << '\n';

@@ -29,6 +29,20 @@ cmake --build cuda/build
 ./cuda/build/cuda_reference_benchmark
 ```
 
+To emit the GPU results as JSON Lines while retaining the human-readable output
+as the default, pass `--json`:
+
+```sh
+./cuda/build/cuda_reference_benchmark --json
+```
+
+It writes four JSON objects, one per line, with `workload`, `input_length`, and
+`block_size`. Vector records contain the copied GPU output in `values`; reduction
+records contain the copied per-block sums in `block_sums` and their wrapping
+`uint32_t` sum in `aggregate`. Inputs use `a[i] = 17*i + 1`, `b[i] = 31*i + 3`,
+and `values[i] = 19*i + 5` at lengths 37 and 1,003. The arrays are emitted only
+after the existing CPU-reference correctness checks pass.
+
 The enabled configuration checks for a CUDA compiler and fails with guidance
 if none is available. It builds the CUDA stub, kernels, and standalone
 benchmark driver. The driver reports device and runtime/driver versions, input
