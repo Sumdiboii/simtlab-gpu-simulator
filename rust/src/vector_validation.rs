@@ -7,6 +7,8 @@ use std::path::Path;
 
 const WARP_SIZE: usize = 32;
 const CASE_LENGTHS: [usize; 5] = [1, 7, WARP_SIZE, WARP_SIZE + 5, WARP_SIZE * 2 + 1];
+#[cfg(test)]
+const SHARED_INPUT_LENGTHS: [usize; 2] = [37, 1_003];
 
 #[derive(Debug)]
 pub struct VectorValidationError(String);
@@ -42,22 +44,23 @@ fn validate_case(
     workload_name: &str,
     expected_workload: WorkloadKind,
     length: usize,
+    block_size: usize,
     a: &[u32],
     b: &[u32],
     expected: &[u32],
 ) -> Result<(), VectorValidationError> {
-    let grid_x = length.div_ceil(WARP_SIZE);
+    let grid_x = length.div_ceil(block_size);
     let request = json!({
         "workload": workload_name,
         "launch": {
             "grid": {"x": grid_x, "y": 1, "z": 1},
-            "block": {"x": WARP_SIZE, "y": 1, "z": 1}
+            "block": {"x": block_size, "y": 1, "z": 1}
         },
         "dimensions": {"length": length},
         "inputs": {"a": a, "b": b}
     });
     let context =
-        format!("{workload_name} (length {length}, grid {grid_x}x1x1, block {WARP_SIZE}x1x1)");
+        format!("{workload_name} (length {length}, grid {grid_x}x1x1, block {block_size}x1x1)");
     let output = run_simulator(executable, &request.to_string())
         .map_err(|error| VectorValidationError(format!("{context}: {error}")))?;
     let response = parse_response(&output).map_err(|error| {
@@ -125,6 +128,7 @@ pub fn validate_vectors(executable: &Path) -> Result<usize, VectorValidationErro
             "vector_add",
             WorkloadKind::VectorAdd,
             length,
+            WARP_SIZE,
             &a,
             &b,
             &add,
@@ -141,6 +145,7 @@ pub fn validate_vectors(executable: &Path) -> Result<usize, VectorValidationErro
             "vector_mul",
             WorkloadKind::VectorMul,
             length,
+            WARP_SIZE,
             &a,
             &b,
             &mul,
@@ -170,5 +175,30 @@ mod tests {
             )
         });
         assert_eq!(count, CASE_LENGTHS.len() * 2);
+    }
+
+    #[test]
+    fn phase_641_shared_vector_add_inputs_match_production() {
+        let executable = crate::simulator::simulator_executable_path();
+        for length in SHARED_INPUT_LENGTHS {
+            let a: Vec<u32> = (0..length)
+                .map(|i| (i as u32).wrapping_mul(17).wrapping_add(1))
+                .collect();
+            let b: Vec<u32> = (0..length)
+                .map(|i| (i as u32).wrapping_mul(31).wrapping_add(3))
+                .collect();
+            let expected = vector_add_reference(&a, &b).expect("equal generated lengths");
+            validate_case(
+                &executable,
+                "vector_add",
+                WorkloadKind::VectorAdd,
+                length,
+                256,
+                &a,
+                &b,
+                &expected,
+            )
+            .unwrap_or_else(|error| panic!("shared-input validation failed: {error}"));
+        }
     }
 }

@@ -6,6 +6,10 @@ use std::fmt;
 use std::path::Path;
 
 const CASES: [(usize, usize); 4] = [(7, 32), (32, 32), (65, 32), (129, 64)];
+#[cfg(test)]
+const SHARED_INPUT_LENGTHS: [usize; 2] = [37, 1_003];
+#[cfg(test)]
+const SHARED_BLOCK_SIZE: usize = 128;
 
 fn deterministic_inputs(length: usize) -> Vec<u32> {
     (0..length)
@@ -100,6 +104,17 @@ fn validate_case(
             )));
         }
     }
+    let expected_total = expected
+        .iter()
+        .fold(0u32, |sum, &value| sum.wrapping_add(value));
+    let actual_total = actual
+        .iter()
+        .fold(0u32, |sum, &value| sum.wrapping_add(value));
+    if expected_total != actual_total {
+        return Err(ReductionValidationError(format!(
+            "{context}: wrapping aggregate mismatch: expected {expected_total}, got {actual_total}"
+        )));
+    }
     Ok(())
 }
 
@@ -131,5 +146,17 @@ mod tests {
             )
         });
         assert_eq!(count, CASES.len());
+    }
+
+    #[test]
+    fn phase_641_shared_reduction_inputs_match_production() {
+        let executable = crate::simulator::simulator_executable_path();
+        for length in SHARED_INPUT_LENGTHS {
+            let values: Vec<u32> = (0..length)
+                .map(|i| (i as u32).wrapping_mul(19).wrapping_add(5))
+                .collect();
+            validate_case(&executable, &values, SHARED_BLOCK_SIZE)
+                .unwrap_or_else(|error| panic!("shared-input validation failed: {error}"));
+        }
     }
 }
