@@ -26,10 +26,14 @@ On a remote NVIDIA machine, enable CUDA language support:
 ```sh
 cmake -S cuda -B cuda/build -DSIMTLAB_ENABLE_CUDA=ON
 cmake --build cuda/build
+./cuda/build/cuda_reference_benchmark
 ```
 
 The enabled configuration checks for a CUDA compiler and fails with guidance
-if none is available. It compiles the CUDA stub and both workload kernels. The
-C++14 and CUDA C++14 standards provide a conservative baseline for the
-references. A host-side driver and remote compilation and execution are still
-required to validate the kernels on NVIDIA hardware.
+if none is available. It builds the CUDA stub, kernels, and standalone
+benchmark driver. The driver reports device and runtime/driver versions, input
+sizes and types, launch grids and blocks, CUDA-event kernel time in
+milliseconds, and CPU-reference correctness. Its deterministic inputs and
+single-launch measurements are reference validation measurements, not
+predictions of SimtLab simulator performance. Timings vary by hardware and run;
+remote compilation and execution on NVIDIA hardware are required.

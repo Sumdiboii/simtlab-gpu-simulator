@@ -25,6 +25,10 @@ add_executable(cuda_reference_stub src/main.cpp)
 if(SIMTLAB_ENABLE_CUDA)
     target_sources(cuda_reference_stub PRIVATE src/cuda_stub.cu src/vector_add.cu src/reduction.cu)
     target_compile_definitions(cuda_reference_stub PRIVATE SIMTLAB_ENABLE_CUDA=1)
+
+    add_executable(cuda_reference_benchmark src/benchmark.cu src/vector_add.cu src/reduction.cu
+        src/vector_add_reference.cpp src/reduction_reference.cpp)
+    target_include_directories(cuda_reference_benchmark PRIVATE include)
 endif()
 
 add_library(cuda_vector_add_reference src/vector_add_reference.cpp)
