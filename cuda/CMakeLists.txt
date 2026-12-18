@@ -26,3 +26,13 @@ if(SIMTLAB_ENABLE_CUDA)
     target_sources(cuda_reference_stub PRIVATE src/cuda_stub.cu src/vector_add.cu)
     target_compile_definitions(cuda_reference_stub PRIVATE SIMTLAB_ENABLE_CUDA=1)
 endif()
+
+add_library(cuda_vector_add_reference src/vector_add_reference.cpp)
+target_include_directories(cuda_vector_add_reference PUBLIC include)
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(cuda_vector_add_reference_test tests/vector_add_reference_test.cpp)
+    target_link_libraries(cuda_vector_add_reference_test PRIVATE cuda_vector_add_reference)
+    add_test(NAME cuda_vector_add_reference_test COMMAND cuda_vector_add_reference_test)
+endif()
