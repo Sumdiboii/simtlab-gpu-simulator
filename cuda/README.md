@@ -2,8 +2,9 @@
 
 This standalone project will hold CUDA reference workloads used to validate
 SimtLab. It is separate from the CPU-executed simulator and does not change its
-build or runtime requirements. No vector-add or reduction kernel is included
-yet.
+build or runtime requirements. A vector-add kernel has been added, but it still
+needs a host-side driver and remote CUDA validation. No reduction kernel is
+included yet.
 
 Remote CUDA development requires CMake 3.20 or newer, a CUDA Toolkit with a
 compatible CUDA compiler, and NVIDIA GPU hardware with a working driver for
