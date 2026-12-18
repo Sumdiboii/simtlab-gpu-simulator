@@ -1,0 +1,28 @@
+cmake_minimum_required(VERSION 3.20)
+project(SimtLabCudaReferences LANGUAGES CXX)
+
+option(SIMTLAB_ENABLE_CUDA "Enable CUDA language support" OFF)
+
+set(CMAKE_CXX_STANDARD 14)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(SIMTLAB_ENABLE_CUDA)
+    include(CheckLanguage)
+    check_language(CUDA)
+    if(NOT CMAKE_CUDA_COMPILER)
+        message(FATAL_ERROR
+            "SIMTLAB_ENABLE_CUDA is ON, but no CUDA compiler was found. "
+            "Install a CUDA Toolkit on this machine or set CMAKE_CUDA_COMPILER.")
+    endif()
+    enable_language(CUDA)
+    set(CMAKE_CUDA_STANDARD 14)
+    set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+    set(CMAKE_CUDA_EXTENSIONS OFF)
+endif()
+
+add_executable(cuda_reference_stub src/main.cpp)
+if(SIMTLAB_ENABLE_CUDA)
+    target_sources(cuda_reference_stub PRIVATE src/cuda_stub.cu)
+    target_compile_definitions(cuda_reference_stub PRIVATE SIMTLAB_ENABLE_CUDA=1)
+endif()
