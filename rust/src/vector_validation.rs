@@ -56,11 +56,20 @@ fn validate_case(
         "dimensions": {"length": length},
         "inputs": {"a": a, "b": b}
     });
-    let context = format!("{workload_name} (length {length})");
+    let context =
+        format!("{workload_name} (length {length}, grid {grid_x}x1x1, block {WARP_SIZE}x1x1)");
     let output = run_simulator(executable, &request.to_string())
         .map_err(|error| VectorValidationError(format!("{context}: {error}")))?;
     let response = parse_response(&output).map_err(|error| {
-        VectorValidationError(format!("{context}: invalid simulator response: {error}"))
+        let stderr = output.stderr.trim();
+        let diagnostic = if stderr.is_empty() {
+            String::new()
+        } else {
+            format!("; stderr: {stderr}")
+        };
+        VectorValidationError(format!(
+            "{context}: invalid simulator response: {error}{diagnostic}"
+        ))
     })?;
     let success = match response {
         SimulatorResponse::Success(success) => success,
@@ -106,8 +115,11 @@ pub fn validate_vectors(executable: &Path) -> Result<usize, VectorValidationErro
     let mut validated = 0;
     for length in CASE_LENGTHS {
         let (a, b) = deterministic_inputs(length);
-        let add = vector_add_reference(&a, &b)
-            .map_err(|error| VectorValidationError(format!("vector_add reference: {error}")))?;
+        let add = vector_add_reference(&a, &b).map_err(|error| {
+            VectorValidationError(format!(
+                "vector_add (length {length}) reference failed: {error}"
+            ))
+        })?;
         validate_case(
             executable,
             "vector_add",
@@ -119,8 +131,11 @@ pub fn validate_vectors(executable: &Path) -> Result<usize, VectorValidationErro
         )?;
         validated += 1;
 
-        let mul = vector_mul_reference(&a, &b)
-            .map_err(|error| VectorValidationError(format!("vector_mul reference: {error}")))?;
+        let mul = vector_mul_reference(&a, &b).map_err(|error| {
+            VectorValidationError(format!(
+                "vector_mul (length {length}) reference failed: {error}"
+            ))
+        })?;
         validate_case(
             executable,
             "vector_mul",
@@ -140,10 +155,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn vector_inputs_are_repeatable_and_case_count_is_stable() {
+        assert_eq!(deterministic_inputs(37), deterministic_inputs(37));
+        assert_eq!(CASE_LENGTHS.len() * 2, 10);
+    }
+
+    #[test]
     fn production_vectors_match_references_for_all_launch_sizes() {
-        let executable = std::env::var_os("SIMTLAB_EXECUTABLE")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../build/simtlab"));
+        let executable = crate::simulator::simulator_executable_path();
         let count = validate_vectors(&executable).unwrap_or_else(|error| {
             panic!(
                 "end-to-end validation using {} failed: {error}",

@@ -4,6 +4,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::string::FromUtf8Error;
 
+/// Resolves the simulator executable using the harness override or repository build layout.
+pub fn simulator_executable_path() -> PathBuf {
+    std::env::var_os("SIMTLAB_EXECUTABLE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../build/simtlab"))
+}
+
 /// Captured output and termination status from invoking the simulator process.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SimulatorOutput {

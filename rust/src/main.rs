@@ -1,17 +1,18 @@
+mod matrix_validation;
+mod reduction_validation;
 mod reference;
 mod response;
 mod simulator;
 mod vector_validation;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let executable = std::env::var_os("SIMTLAB_EXECUTABLE")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../build/simtlab")
-        });
-    let validated_cases = vector_validation::validate_vectors(&executable)?;
+    let executable = simulator::simulator_executable_path();
+    let vectors = vector_validation::validate_vectors(&executable)?;
+    let reductions = reduction_validation::validate_reductions(&executable)?;
+    let matrices = matrix_validation::validate_matrices(&executable)?;
+    let total = vectors + reductions + matrices;
     println!(
-        "validated {validated_cases} vector cases against {}",
+        "validated vector: {vectors}, reduction: {reductions}, matrix: {matrices}, total: {total} cases against {}",
         executable.display()
     );
     Ok(())
