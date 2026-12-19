@@ -12,6 +12,9 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
+      - name: Install RapidJSON
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y rapidjson-dev
+
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 

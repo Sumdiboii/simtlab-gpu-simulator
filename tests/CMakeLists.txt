@@ -1,4 +1,8 @@
-add_test(NAME simtlab_smoke COMMAND simtlab)
+add_executable(simtlab_cli_json_test cli_json_test.cpp ${PROJECT_SOURCE_DIR}/src/cli_json.cpp)
+target_compile_features(simtlab_cli_json_test PRIVATE cxx_std_20)
+target_include_directories(simtlab_cli_json_test PRIVATE ${PROJECT_SOURCE_DIR}/include ${RAPIDJSON_INCLUDE_DIR})
+set_target_properties(simtlab_cli_json_test PROPERTIES CXX_EXTENSIONS OFF)
+add_test(NAME simtlab_cli_json_test COMMAND simtlab_cli_json_test $<TARGET_FILE:simtlab>)
 
 add_executable(simtlab_opcode_test opcode_test.cpp)
 
@@ -165,10 +169,28 @@ else()
 endif()
 add_test(NAME simtlab_shared_memory_execution_test COMMAND simtlab_shared_memory_execution_test)
 
+# add_executable(simtlab_barrier_execution_test barrier_execution_test.cpp
+#     ${PROJECT_SOURCE_DIR}/src/execution_state.cpp ${PROJECT_SOURCE_DIR}/src/block_synchronization.cpp
+#     ${PROJECT_SOURCE_DIR}/src/global_memory.cpp ${PROJECT_SOURCE_DIR}/src/shared_memory.cpp
+#     ${PROJECT_SOURCE_DIR}/src/parser.cpp ${PROJECT_SOURCE_DIR}/src/lexer.cpp)
+# target_compile_features(simtlab_barrier_execution_test PRIVATE cxx_std_20)
+# target_include_directories(simtlab_barrier_execution_test PRIVATE ${PROJECT_SOURCE_DIR}/include)
+# set_target_properties(simtlab_barrier_execution_test PROPERTIES CXX_EXTENSIONS OFF)
+# if(MSVC)
+#     target_compile_options(simtlab_barrier_execution_test PRIVATE /W4)
+# else()
+#     target_compile_options(simtlab_barrier_execution_test PRIVATE -Wall -Wextra -Wpedantic)
+# endif()
+# add_test(NAME simtlab_barrier_execution_test COMMAND simtlab_barrier_execution_test)
+
 add_executable(simtlab_barrier_execution_test barrier_execution_test.cpp
-    ${PROJECT_SOURCE_DIR}/src/execution_state.cpp ${PROJECT_SOURCE_DIR}/src/block_synchronization.cpp
-    ${PROJECT_SOURCE_DIR}/src/global_memory.cpp ${PROJECT_SOURCE_DIR}/src/shared_memory.cpp
-    ${PROJECT_SOURCE_DIR}/src/parser.cpp ${PROJECT_SOURCE_DIR}/src/lexer.cpp)
+    ${PROJECT_SOURCE_DIR}/src/execution_state.cpp
+    ${PROJECT_SOURCE_DIR}/src/block_execution.cpp
+    ${PROJECT_SOURCE_DIR}/src/block_synchronization.cpp
+    ${PROJECT_SOURCE_DIR}/src/global_memory.cpp
+    ${PROJECT_SOURCE_DIR}/src/shared_memory.cpp
+    ${PROJECT_SOURCE_DIR}/src/parser.cpp
+    ${PROJECT_SOURCE_DIR}/src/lexer.cpp)
 target_compile_features(simtlab_barrier_execution_test PRIVATE cxx_std_20)
 target_include_directories(simtlab_barrier_execution_test PRIVATE ${PROJECT_SOURCE_DIR}/include)
 set_target_properties(simtlab_barrier_execution_test PROPERTIES CXX_EXTENSIONS OFF)
@@ -294,6 +316,7 @@ set_target_properties(simtlab_warp_readiness_tracker_test PROPERTIES CXX_EXTENSI
 add_test(NAME simtlab_warp_readiness_tracker_test COMMAND simtlab_warp_readiness_tracker_test)
 
 add_executable(simtlab_vector_workload_test vector_workload_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/vector_workloads.cpp
     ${PROJECT_SOURCE_DIR}/src/execution_state.cpp
     ${PROJECT_SOURCE_DIR}/src/block_execution.cpp
     ${PROJECT_SOURCE_DIR}/src/grid_execution.cpp
@@ -313,6 +336,7 @@ endif()
 add_test(NAME simtlab_vector_workload_test COMMAND simtlab_vector_workload_test)
 
 add_executable(simtlab_reduction_workload_test reduction_workload_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/reduction_workloads.cpp
     ${PROJECT_SOURCE_DIR}/src/execution_state.cpp
     ${PROJECT_SOURCE_DIR}/src/block_execution.cpp
     ${PROJECT_SOURCE_DIR}/src/grid_execution.cpp
@@ -332,6 +356,7 @@ endif()
 add_test(NAME simtlab_reduction_workload_test COMMAND simtlab_reduction_workload_test)
 
 add_executable(simtlab_matrix_workload_test matrix_workload_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/matrix_workloads.cpp
     ${PROJECT_SOURCE_DIR}/src/execution_state.cpp
     ${PROJECT_SOURCE_DIR}/src/block_execution.cpp
     ${PROJECT_SOURCE_DIR}/src/block_synchronization.cpp

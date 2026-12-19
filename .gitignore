@@ -31,3 +31,6 @@ compile_commands.json
 .DS_Store
 
 /build-phase21-verify/
+
+# Rust / Cargo build artifacts
+/rust/target/

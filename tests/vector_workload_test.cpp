@@ -2,12 +2,16 @@
 #include <simtlab/isa/parser.hpp>
 #include <simtlab/memory/global_memory.hpp>
 #include <simtlab/performance_stats.hpp>
+#include <simtlab/workloads/vector_workloads.hpp>
 
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
+#include <stdexcept>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace
@@ -216,6 +220,61 @@ bool multiBlockElementwiseMultiplication()
                  "multi-block multiplication issued no stores");
 }
 
+bool productionVectorFunctions()
+{
+    std::vector<std::uint32_t> a(131);
+    std::vector<std::uint32_t> b(131);
+    std::vector<std::uint32_t> addExpected(131);
+    std::vector<std::uint32_t> multiplyExpected(131);
+    for (std::size_t index = 0; index < a.size(); ++index)
+    {
+        a[index] = static_cast<std::uint32_t>(index + 3);
+        b[index] = static_cast<std::uint32_t>(index * 2 + 5);
+        addExpected[index] = a[index] + b[index];
+        multiplyExpected[index] = a[index] * b[index];
+    }
+    const Dim3 grid{3, 1, 1};
+    const Dim3 block{65, 1, 1};
+    const auto add = runVectorAdd(a, b, grid, block);
+    const auto multiply = runVectorMul(a, b, grid, block);
+    return check(add.values == addExpected, "production vector addition was incorrect")
+        && check(multiply.values == multiplyExpected,
+                 "production vector multiplication was incorrect")
+        && check(add.statistics.instructionsExecuted > 0,
+                 "production vector addition recorded no instructions")
+        && check(multiply.statistics.globalStoreInstructions > 0,
+                 "production vector multiplication recorded no stores");
+}
+
+bool rejectsInvalidGeometry()
+{
+    using VectorRun = VectorWorkloadResult (*)(const std::vector<std::uint32_t>&,
+                                               const std::vector<std::uint32_t>&,
+                                               Dim3, Dim3);
+    const std::array<VectorRun, 2> workloads = {runVectorAdd, runVectorMul};
+    const std::array<std::pair<Dim3, Dim3>, 5> invalidGeometry = {{
+        {{1, 1, 1}, {0, 1, 1}},
+        {{1, 1, 1}, {1, 2, 1}},
+        {{1, 2, 1}, {1, 1, 1}},
+        {{1, 1, 1}, {1, 1, 1}},
+        {{3, 1, 1}, {1, 1, 1}},
+    }};
+    for (const auto workload : workloads)
+        for (const auto& [grid, block] : invalidGeometry)
+        {
+            try
+            {
+                workload({1, 2}, {3, 4}, grid, block);
+            }
+            catch (const std::invalid_argument&)
+            {
+                continue;
+            }
+            return check(false, "invalid vector geometry was accepted");
+        }
+    return true;
+}
+
 } // namespace
 
 int main()
@@ -224,5 +283,7 @@ int main()
     if (!basicElementwiseMultiplication()) return 2;
     if (!multiBlockPartialWarpAndStatistics()) return 3;
     if (!multiBlockElementwiseMultiplication()) return 4;
+    if (!productionVectorFunctions()) return 5;
+    if (!rejectsInvalidGeometry()) return 6;
     return 0;
 }

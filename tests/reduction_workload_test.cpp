@@ -1,13 +1,11 @@
-#include <simtlab/isa/grid_execution.hpp>
-#include <simtlab/isa/parser.hpp>
-#include <simtlab/memory/global_memory.hpp>
+#include <simtlab/workloads/reduction_workloads.hpp>
 #include <simtlab/performance_stats.hpp>
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
-#include <string>
+#include <stdexcept>
 #include <vector>
 
 namespace
@@ -21,142 +19,17 @@ bool check(bool condition, const char* message)
     return condition;
 }
 
-std::string reductionProgram()
-{
-    std::string program =
-        "SREG r0, CTAID.X\n"
-        "SREG r1, NTID.X\n"
-        "MUL r0, r0, r1\n"
-        "SREG r2, TID.X\n"
-        "ADD r0, r0, r2\n"
-        "SREG r1, WARPID\n"
-        "SREG r3, LANEID\n"
-        "SREG r30, CTAID.X\n"
-        "MUL r31, r30, r13\n"
-        "ADD r11, r11, r31\n"
-        "MUL r4, r1, r14\n"
-        "MUL r5, r3, r13\n"
-        "ADD r4, r4, r5\n"
-        "MUL r5, r0, r13\n"
-        "ADD r5, r10, r5\n"
-        "SETP.LT p0, r0, r12\n"
-        "@p0 LDG r6, [r5], 4\n"
-        "STS [r4], r6, 4\n"
-        "BAR.SYNC 0\n";
-
-    const struct Stage
-    {
-        int predicate;
-        int addressOffset;
-    } stages[] = {{16, 64}, {8, 32}, {4, 16}, {2, 8}, {1, 4}};
-
-    for (const auto& stage : stages)
-    {
-        program += "SETP.LT p0, r3, " + std::string("r")
-            + std::to_string(18 + (stage.predicate == 16 ? 0
-                : stage.predicate == 8 ? 1
-                : stage.predicate == 4 ? 2
-                : stage.predicate == 2 ? 3 : 4)) + "\n";
-        program += "@p0 LDS r7, [r4+" + std::to_string(stage.addressOffset)
-            + "], 4\n"
-                  "@p0 ADD r6, r6, r7\n"
-                  "@p0 STS [r4], r6, 4\n"
-                  "BAR.SYNC 0\n";
-    }
-
-    program +=
-        "MUL r5, r1, r13\n"
-        "ADD r5, r15, r5\n"
-        "SETP.EQ p0, r3, r28\n"
-        "@p0 STS [r5], r6, 4\n"
-        "BAR.SYNC 0\n"
-        "MUL r5, r3, r13\n"
-        "ADD r4, r16, r5\n"
-        "ADD r5, r15, r5\n"
-        "ADD r6, r28, 0\n"
-        "SETP.LT p0, r2, r29\n"
-        "@p0 LDS r6, [r5], 4\n"
-        "SETP.LT p0, r2, r17\n"
-        "@p0 STS [r4], r6, 4\n"
-        "BAR.SYNC 0\n";
-
-    for (const auto& stage : stages)
-    {
-        program += "SETP.LT p0, r2, " + std::string("r")
-            + std::to_string(18 + (stage.predicate == 16 ? 0
-                : stage.predicate == 8 ? 1
-                : stage.predicate == 4 ? 2
-                : stage.predicate == 2 ? 3 : 4)) + "\n";
-        program += "@p0 LDS r7, [r4+" + std::to_string(stage.addressOffset)
-            + "], 4\n"
-                  "@p0 ADD r6, r6, r7\n"
-                  "@p0 STS [r4], r6, 4\n"
-                  "BAR.SYNC 0\n";
-    }
-
-    program +=
-        "SETP.EQ p0, r2, r28\n"
-        "@p0 STG [r11], r6, 4\n"
-        "EXIT\n";
-    return program;
-}
-
 bool runReduction(std::size_t length, std::size_t threadsPerBlock,
                   std::vector<std::uint32_t> values,
                   std::vector<std::uint32_t>& results,
                   PerformanceStats& stats)
 {
-    const std::size_t blockCount =
-        (length + threadsPerBlock - 1) / threadsPerBlock;
-    const std::uint32_t warpCount = static_cast<std::uint32_t>(
-        (threadsPerBlock + WARP_SIZE - 1) / WARP_SIZE);
-    const std::size_t sharedCapacity =
-        static_cast<std::size_t>(warpCount) * WARP_SIZE * 4
-        + static_cast<std::size_t>(warpCount) * 4
-        + WARP_SIZE * 4;
-
-    GlobalMemory memory;
-    const auto input = memory.allocate(length * sizeof(std::uint32_t));
-    const auto output = memory.allocate(blockCount * sizeof(std::uint32_t));
-    for (std::size_t index = 0; index < values.size(); ++index)
-        memory.store(input.base + static_cast<GlobalAddress>(index * 4), values[index], 4);
-
-    const LaunchGeometry geometry(
-        {static_cast<std::uint32_t>(blockCount), 1, 1},
+    const auto result = simtlab::runReduction(values, {
+        static_cast<std::uint32_t>((length + threadsPerBlock - 1) / threadsPerBlock), 1, 1},
         {static_cast<std::uint32_t>(threadsPerBlock), 1, 1});
-    GridExecutionState execution(
-        parse(reductionProgram()), geometry, sharedCapacity,
-        &memory, &stats);
-
-    for (std::size_t block = 0; block < execution.blockCount(); ++block)
-        for (std::size_t warp = 0;
-             warp < execution.blockState(block).warpCount(); ++warp)
-            for (auto& lane : execution.blockState(block).warpState(warp).lanes())
-            {
-                auto& registers = lane.general_purpose_registers;
-                registers[10] = input.base;
-                registers[11] = output.base;
-                registers[12] = static_cast<std::uint32_t>(length);
-                registers[13] = 4;
-                registers[14] = 128;
-                registers[15] = warpCount * 32u * 4u;
-                registers[16] = registers[15] + warpCount * 4u;
-                registers[17] = WARP_SIZE;
-                registers[18] = 16;
-                registers[19] = 8;
-                registers[20] = 4;
-                registers[21] = 2;
-                registers[22] = 1;
-                registers[28] = 0;
-                registers[29] = warpCount;
-            }
-
-    execution.run();
-    results.resize(blockCount);
-    for (std::size_t block = 0; block < blockCount; ++block)
-        results[block] = memory.load(
-            output.base + static_cast<GlobalAddress>(block * 4), 4);
-    return execution.terminated();
+    results = result.blockSums;
+    stats = result.statistics;
+    return true;
 }
 
 std::vector<std::uint32_t> expectedBlockSums(
@@ -179,6 +52,43 @@ bool matches(const std::vector<std::uint32_t>& actual,
              const std::vector<std::uint32_t>& expected)
 {
     return actual == expected;
+}
+
+bool rejectsInvalidReduction(const std::vector<std::uint32_t>& values,
+                             Dim3 grid, Dim3 block)
+{
+    try
+    {
+        simtlab::runReduction(values, grid, block);
+    }
+    catch (const std::invalid_argument&)
+    {
+        return true;
+    }
+    return false;
+}
+
+bool invalidProductionInputs()
+{
+    const std::vector<std::uint32_t> values = {1, 2};
+    return check(rejectsInvalidReduction({}, {1, 1, 1}, {2, 1, 1}),
+                 "empty reduction input was accepted")
+        && check(rejectsInvalidReduction(values, {1, 1, 1}, {0, 1, 1}),
+                 "zero reduction block dimension was accepted")
+        && check(rejectsInvalidReduction(values, {1, 2, 1}, {2, 1, 1}),
+                 "non-unit grid y dimension was accepted")
+        && check(rejectsInvalidReduction(values, {1, 1, 2}, {2, 1, 1}),
+                 "non-unit grid z dimension was accepted")
+        && check(rejectsInvalidReduction(values, {1, 1, 1}, {2, 2, 1}),
+                 "non-unit block y dimension was accepted")
+        && check(rejectsInvalidReduction(values, {1, 1, 1}, {2, 1, 2}),
+                 "non-unit block z dimension was accepted")
+        && check(rejectsInvalidReduction(values, {0, 1, 1}, {2, 1, 1}),
+                 "undersized reduction grid was accepted")
+        && check(rejectsInvalidReduction(values, {2, 1, 1}, {2, 1, 1}),
+                 "oversized reduction grid was accepted")
+        && check(rejectsInvalidReduction({1}, {1, 1, 1}, {1025, 1, 1}),
+                 "reduction block exceeding 32 warps was accepted");
 }
 
 bool oneWarpFullReduction()
@@ -290,11 +200,12 @@ bool thirtyTwoWarpBoundaryReduction()
 
 int main()
 {
-    if (!oneWarpFullReduction()) return 1;
-    if (!partialAndNonPowerOfTwoReduction()) return 2;
-    if (!multiWarpBlockReductions()) return 3;
-    if (!multipleBlocks()) return 4;
-    if (!seventeenWarpReduction()) return 5;
-    if (!thirtyTwoWarpBoundaryReduction()) return 6;
+    if (!invalidProductionInputs()) return 1;
+    if (!oneWarpFullReduction()) return 2;
+    if (!partialAndNonPowerOfTwoReduction()) return 3;
+    if (!multiWarpBlockReductions()) return 4;
+    if (!multipleBlocks()) return 5;
+    if (!seventeenWarpReduction()) return 6;
+    if (!thirtyTwoWarpBoundaryReduction()) return 7;
     return 0;
 }

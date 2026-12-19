@@ -28,6 +28,7 @@ struct Warp
 private:
     friend class ExecutionState;
     std::uint32_t active_mask_ = ~std::uint32_t{0};
+    bool has_retired_lanes_ = false;
 };
 
 } // namespace simtlab
