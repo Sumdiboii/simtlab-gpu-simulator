@@ -1,0 +1,5 @@
+# Explicitly classify Rust source files
+rust/src/*.rs linguist-language=Rust linguist-detectable=true
+
+# Explicitly classify CUDA source files
+cuda/src/*.cu linguist-language=CUDA linguist-detectable=true
