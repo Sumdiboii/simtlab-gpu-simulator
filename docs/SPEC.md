@@ -339,6 +339,23 @@ All memory counters aggregate across instructions, warps, blocks, and grids thro
 - **Derived from SimtLab source; CUDA comparison unavailable — matrix multiplication:** SimtLab's matrix workload uses 8×8 blocks, 8×8 shared-memory tiles, and two warps per block. Each inner tile has shared stores, a `BAR.SYNC`, shared loads and multiply-accumulates, then another `BAR.SYNC`; out-of-range input elements contribute zero and output stores are guarded. There is no CUDA matrix workload in this project, so no CUDA launch, memory pattern, synchronization, or numerical comparison exists for matrix multiplication in this audit.
 - **Unavailable from existing CUDA evidence:** the CUDA source and JSONL do not report measured global-memory transactions, cache behavior, shared-memory bank conflicts, active warps, occupancy, instruction counts, scheduler decisions, or synchronization internals. Such hardware observations would require profiling or counters not collected here. The CUDA launch source and recorded correctness results cannot establish those measurements, and SimtLab model counters must not be presented as substitutes for them. This section makes no timing or performance comparison; that interpretation is reserved for Phase 6.4.4.
 
+**6.4.4.1 — Existing timing evidence:** the comparison workloads are vector addition and reduction at lengths 37 and 1,003. The repository has two sets of human-readable CUDA timing observations from remote Google Colab Tesla T4 runs, recorded in [`cuda/README.md`](../cuda/README.md). Each benchmark invocation launches each kernel once per case and reports one CUDA-event measurement in milliseconds; no warm-up, repetition, or aggregation is recorded. CUDA events bracket the kernel launch and completion. Input generation, CPU-reference calculation, device allocation, host/device copies, result checking, and JSON/text output occur outside that interval. The README records CUDA 13.0/runtime/driver details and compiler/build environment for those runs.
+
+| Recorded run | Workload | Input length | CUDA block | CUDA kernel time (ms) |
+| --- | --- | ---: | ---: | ---: |
+| Phase 6.3.7 observation | `vector_add` | 37 | 256 | 0.192512 |
+| Phase 6.3.7 observation | `reduction` | 37 | 128 | 0.092448 |
+| Phase 6.3.7 observation | `vector_add` | 1,003 | 256 | 0.012288 |
+| Phase 6.3.7 observation | `reduction` | 1,003 | 128 | 0.014080 |
+| Phase 6.4.2.2 observation | `vector_add` | 37 | 256 | 0.092160 |
+| Phase 6.4.2.2 observation | `reduction` | 37 | 128 | 0.151552 |
+| Phase 6.4.2.2 observation | `vector_add` | 1,003 | 256 | 0.013696 |
+| Phase 6.4.2.2 observation | `reduction` | 1,003 | 128 | 0.014368 |
+
+These are individual small-workload observations, not stable estimates or an aggregation across repeated trials. The saved [`cuda-results.jsonl`](../cuda-results.jsonl), [`cuda-results-phase-6.4.2.4-colab.jsonl`](../cuda-results-phase-6.4.2.4-colab.jsonl), and [`simtlab-colab-results.jsonl`](../simtlab-colab-results.jsonl) preserve numerical outputs and launch metadata, not timings or device metadata. No timing record is available for either independent CPU reference implementation. The CUDA benchmark computes CPU reference outputs for correctness but does not time those functions.
+
+**6.4.4.2 — Timing comparison and limits:** no measured CPU-reference elapsed times or SimtLab host execution times are recorded for these cases, so a three-way numeric timing comparison and speedup calculation are not supported. The Rust harness invokes the production CLI and compares numerical results but does not measure its elapsed time; the CLI emits `simulatedCycles`, which is a fixed-latency model counter, not elapsed host time. The CUDA values above measure kernel execution only. They exclude allocation, initialization, transfers, and checking, so they cannot be compared as end-to-end application times with an independently timed CPU function or simulator process. No matching-boundary CPU or SimtLab measurements are present. Accordingly, these records establish only the reported CUDA kernel observations; they do not establish that CUDA, the CPU reference, or SimtLab is faster overall. Numerical correctness evidence remains separate from performance measurement, and no execution or memory behavior is inferred from these timing values.
+
 #### Phase 7 — Documentation and Release — planned
 
 - Document architecture, execution semantics, memory, scheduling, occupancy, and model assumptions/limitations.
