@@ -60,7 +60,7 @@ For LDG, STG, LDS, and STS, inactive and predicated-off lanes do not access memo
 
 Impossible or inconsistent participation is reported as an unreleasable-barrier/deadlock error. Retiring a required warp during an active encounter fails without retiring it. A rejected arrival does not newly mark the participant as waiting. Host-side coordination is deterministic and single-threaded; barriers do not imply host threads or parallel execution.
 
-**Known implementation discrepancy:** current `ExecutionState` rejects a barrier when predication excludes any currently active lane, but it does not reject a warp solely because earlier `EXIT` instructions retired some lanes. In that case, if every remaining active lane participates, the implementation allows arrival. Existing tests cover predicated partial participation, not `EXIT` followed by `BAR.SYNC`. The contract above retains the previously specified rule; this discrepancy must not be mistaken for behavior already enforced by the implementation.
+Execution state retains lane-retirement history. If any lane in a warp has retired through `EXIT`, a later `BAR.SYNC` from that warp is rejected, even when every remaining active lane participates.
 
 ### 2.4 Control flow status and boundary
 
@@ -72,7 +72,7 @@ The interpreter switches to the deferred path when the taken path exits and reun
 
 ### 2.5 Determinism and limitations
 
-Current execution is CPU-hosted and single-threaded. Grid execution creates independent block states and runs blocks to completion in ascending linearized block-ID order; there is no inter-block synchronization or general scheduler. Thread-to-warp mapping, timing counters, and occupancy modeling are not provided. Deterministic behavior and error handling are tested through the public execution interfaces.
+Current execution is CPU-hosted and single-threaded. Launch geometry defines thread-to-warp mapping. Performance counters and fixed-latency simulated-cycle estimates are implemented, but they do not represent elapsed GPU time. Occupancy estimation is a standalone simplified model and is not integrated with execution or scheduling. Grid execution creates independent block states and runs blocks to completion in ascending linearized block-ID order; there is no inter-block synchronization or execution-integrated general scheduler. Deterministic behavior and error handling are tested through the public execution interfaces.
 
 ## 3. Implementation status
 

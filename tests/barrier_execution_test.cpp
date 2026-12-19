@@ -1,4 +1,5 @@
 #include <simtlab/isa/execution_state.hpp>
+#include <simtlab/isa/block_execution.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -170,6 +171,34 @@ bool singleWarpAndRetiredWarpParticipation()
     if (!empty.terminated()) return false;
     afterEmpty.step();
     return afterEmpty.pc() == 1 && !afterEmpty.barrierBlocked();
+}
+
+bool partialExitInBlockCannotReachBarrier()
+{
+    BlockExecutionState block(
+        parse("@p0 EXIT\nBAR.SYNC 0\nEXIT"),
+        LaunchGeometry({1, 1, 1}, {64, 1, 1}), 0, 0);
+    for (std::size_t lane = 0; lane < WARP_SIZE; ++lane)
+        block.warpState(0).lanes()[lane].predicate_registers[0] = lane < 16;
+
+    if (!block.stepRound()) return false;
+    auto& partiallyRetired = block.warpState(0);
+    if (partiallyRetired.pc() != 1 || partiallyRetired.activeMask() != 0xffff0000u)
+        return false;
+
+    try
+    {
+        block.stepRound();
+    }
+    catch (const std::runtime_error& error)
+    {
+        const std::string message(error.what());
+        return message.find("partially retired lanes") != std::string::npos
+            && partiallyRetired.pc() == 1
+            && partiallyRetired.activeMask() == 0xffff0000u
+            && !partiallyRetired.barrierBlocked();
+    }
+    return false;
 }
 
 bool repeatedBarrierIdUsesNewEncounter()
@@ -401,6 +430,7 @@ int main()
     if (!waitsAndReleasesWithSharedVisibility()) return 1;
     if (!explicitAdvanceAfterBarrierReleaseDoesNotSkipInstruction()) return 1;
     if (!singleWarpAndRetiredWarpParticipation()) return 1;
+    if (!partialExitInBlockCannotReachBarrier()) return 1;
     if (!repeatedBarrierIdUsesNewEncounter()) return 1;
     if (!blockInstancesRemainIsolated()) return 1;
     if (!detectsImpossibleParticipationWithoutPartialRelease()) return 1;

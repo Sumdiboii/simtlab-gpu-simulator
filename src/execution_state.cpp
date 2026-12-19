@@ -699,6 +699,7 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
 
         if (remainingMask != 0)
         {
+            if (participatingMask != 0) warp_.has_retired_lanes_ = true;
             warp_.active_mask_ = remainingMask;
             advanceProgramCounterUnchecked();
             return;
@@ -706,6 +707,7 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
 
         if (divergent_region_->current_path == DivergentPath::Taken)
         {
+            if (participatingMask != 0) warp_.has_retired_lanes_ = true;
             warp_.active_mask_ = divergent_region_->deferred_mask;
             divergent_region_->deferred_mask = 0;
             divergent_region_->current_path = DivergentPath::Deferred;
@@ -717,6 +719,7 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
             divergent_region_->completed_taken_mask;
         if (survivingTakenMask == 0 && block_synchronization_ != nullptr)
             block_synchronization_->retire(block_warp_id_);
+        if (participatingMask != 0) warp_.has_retired_lanes_ = true;
         const auto reconvergencePc = divergent_region_->reconvergence_pc;
         divergent_region_.reset();
         warp_.active_mask_ = survivingTakenMask;
@@ -737,6 +740,7 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
         const std::uint32_t remainingMask = warp_.active_mask_ & ~participatingMask;
         if (remainingMask == 0 && block_synchronization_ != nullptr)
             block_synchronization_->retire(block_warp_id_);
+        if (participatingMask != 0) warp_.has_retired_lanes_ = true;
         warp_.active_mask_ = remainingMask;
         advanceProgramCounterUnchecked();
         return;
@@ -750,6 +754,8 @@ void ExecutionState::executeInstruction(const Instruction& instruction)
         if (block_synchronization_ == nullptr)
             throw std::runtime_error("BAR.SYNC requires a bound block synchronization instance");
         if (block_synchronization_->isWaiting(block_warp_id_)) return;
+        if (warp_.has_retired_lanes_)
+            block_synchronization_->rejectPartialParticipation(block_warp_id_, barrierId);
         if (participatingMask != warp_.active_mask_)
             block_synchronization_->rejectPartialParticipation(block_warp_id_, barrierId);
         const bool released = block_synchronization_->arrive(block_warp_id_, barrierId);
