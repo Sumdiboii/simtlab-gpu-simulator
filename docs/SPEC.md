@@ -97,6 +97,9 @@ production SimtLab results exactly on a Google Colab NVIDIA Tesla T4.
 Phase 6.4.2.4 completed the shared-input reduction comparison: CUDA block sums
 and wrapping aggregates at lengths 37 and 1,003 matched the independent Rust
 reference and production SimtLab output using block size 128.
+Phase 6.4.2.5 consolidated the vector-add and reduction findings, documenting
+exact numerical agreement for the tested shared inputs and the limits of
+those conclusions.
 
 ### Partially complete
 

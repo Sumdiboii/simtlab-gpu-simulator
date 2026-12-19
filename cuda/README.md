@@ -193,8 +193,7 @@ cargo run -- --compare-cuda-vector-jsonl ../cuda-results.jsonl
 
 The comparison checks both complete vector arrays, their shared input lengths
 and block size, and runs the same deterministic inputs through SimtLab. The
-reduction records in the file are retained for the subsequent reduction
-comparison phase.
+reduction records in the file were used for the Phase 6.4.2.4 comparison below.
 
 ## Phase 6.4.2.4: reduction numerical comparison
 
@@ -255,3 +254,34 @@ signal-termination test also passed when rerun. A non-fatal `dead_code` warning
 remains for `SimulatorOutput::exited_normally` and
 `SimulatorOutput::is_success`. These results record correctness verification
 only; no new performance measurements were made in this phase.
+
+## Phase 6.4.2.5: numerical comparison findings
+
+The shared cases use lengths 37 and 1,003. Vector addition uses block size 256,
+with `a[i] = 17*i + 1` and `b[i] = 31*i + 3`; the expected output is
+`48*i + 4`, using unsigned 32-bit wrapping arithmetic. The complete output
+arrays matched exactly, element by element, across the independent Rust CPU
+reference, production SimtLab, and the CUDA kernel for both lengths.
+
+Reduction uses block size 128 and `values[i] = 19*i + 5`, with per-block sums
+and their aggregate calculated using wrapping `uint32_t` addition. The CPU
+reference, SimtLab, and CUDA results matched exactly:
+
+| Input length | Per-block sums | Wrapping aggregate |
+| ---: | --- | ---: |
+| 37 | `[12839]` | 12839 |
+| 1,003 | `[155072, 466368, 777664, 1088960, 1400256, 1711552, 2022848, 1929852]` | 9552572 |
+
+Vector validation compares the full result arrays at each index. Reduction
+validation compares each implementation's per-block array, including the
+partial final block, and then compares the wrapping aggregate. This establishes
+numerical agreement only for these tested inputs and configurations; it does
+not establish universal equivalence.
+
+Matching numerical outputs do not imply matching execution behavior or
+performance. SimtLab's simulator statistics and estimated cycles, host-side CPU
+reference time, and CUDA hardware behavior describe different systems.
+Correctness conclusions here make no claims about instruction counts, memory
+transactions, scheduling, execution time, or other hardware behavior. The
+Phase 6.4.1 methodology and the T4 build, JSONL, Rust test, and local comparison
+commands and results above provide the reproducibility record for these cases.
