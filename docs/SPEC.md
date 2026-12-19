@@ -94,6 +94,9 @@ The Rust validation harness and standalone CUDA reference project are present.
 Phase 6.4.2.3 completed the shared-input vector-add comparison: complete CUDA
 output arrays at lengths 37 and 1,003 matched the independent CPU reference and
 production SimtLab results exactly on a Google Colab NVIDIA Tesla T4.
+Phase 6.4.2.4 completed the shared-input reduction comparison: CUDA block sums
+and wrapping aggregates at lengths 37 and 1,003 matched the independent Rust
+reference and production SimtLab output using block size 128.
 
 ### Partially complete
 
